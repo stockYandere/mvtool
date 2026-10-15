@@ -1,0 +1,232 @@
+//! MP4 export: frames are rendered in parallel and piped to ffmpeg, which
+//! encodes H.264 and mixes in the music.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use mv_core::Project;
+use mv_media::{command, MediaError};
+use mv_render::{ImageCache, Quality, Renderer};
+use rayon::prelude::*;
+use tiny_skia::Pixmap;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error("장면이 없습니다. 사진을 먼저 넣어 주세요.")]
+    Empty,
+    #[error("사진을 열 수 없습니다:\n{0}")]
+    Images(String),
+    #[error("출력을 취소했습니다.")]
+    Cancelled,
+    #[error(transparent)]
+    Media(#[from] MediaError),
+    #[error("인코딩 실패: {0}")]
+    Encode(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Progress {
+    pub frame: u64,
+    pub total: u64,
+    pub elapsed_s: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Encoder {
+    pub name: &'static str,
+    args: Vec<String>,
+}
+
+/// Picks the best H.264 encoder this ffmpeg build offers.
+pub fn pick_encoder(ffmpeg: &Path) -> Encoder {
+    let list = command(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let has = |name: &str| list.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+    let options: [(&'static str, Vec<String>); 6] = [
+        ("libx264", s(&["-preset", "medium", "-crf", "18"])),
+        ("h264_mf", s(&["-b:v", "12M"])),
+        ("h264_nvenc", s(&["-preset", "p5", "-cq", "20"])),
+        ("h264_qsv", s(&["-global_quality", "22"])),
+        ("h264_amf", s(&["-quality", "quality", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22"])),
+        ("libopenh264", s(&["-b:v", "12M"])),
+    ];
+    for (name, args) in options {
+        if has(name) {
+            return Encoder { name, args };
+        }
+    }
+    Encoder { name: "mpeg4", args: s(&["-q:v", "3"]) }
+}
+
+fn secs(ms: u64) -> String {
+    format!("{:.3}", ms as f64 / 1000.0)
+}
+
+/// Builds the ffmpeg arguments for this project.
+fn ffmpeg_args(project: &Project, width: u32, height: u32, encoder: &Encoder, output: &Path) -> Vec<String> {
+    let fps = project.settings.fps.max(1);
+    let total = project.total_ms();
+    let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"]
+        .map(String::from)
+        .to_vec();
+    a.extend(["-s".into(), format!("{width}x{height}"), "-framerate".into(), fps.to_string(), "-i".into(), "pipe:0".into()]);
+    let audio = project.audio_track().filter(|_| project.audio_range().is_some());
+    if let Some((track, media)) = audio {
+        let (start, end) = project.audio_range().unwrap();
+        a.extend(["-ss".into(), secs(track.source_start_ms), "-i".into(), media.path.clone()]);
+        let mut filters = vec![format!("atrim=0:{}", secs(end - start))];
+        if start > 0 {
+            filters.push(format!("adelay={start}|{start}"));
+        }
+        filters.push(format!("volume={:.3}", track.volume));
+        let fade = track.fade_out_ms.min(total);
+        if fade > 0 {
+            filters.push(format!("afade=t=out:st={}:d={}", secs(total.min(end) - fade.min(total.min(end))), secs(fade)));
+        }
+        filters.push("apad".into());
+        a.extend(["-map".into(), "0:v".into(), "-map".into(), "1:a".into(), "-af".into(), filters.join(",")]);
+        a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
+    }
+    a.extend(["-c:v".into(), encoder.name.into()]);
+    a.extend(encoder.args.iter().cloned());
+    a.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart"].map(String::from));
+    a.extend(["-t".into(), secs(total), output.to_string_lossy().into_owned()]);
+    a
+}
+
+pub struct ExportOptions {
+    pub output: PathBuf,
+    pub ffmpeg: Option<PathBuf>,
+}
+
+/// Renders and encodes the whole project. `progress` is called regularly; set
+/// `cancel` to stop. Returns the encoder used.
+pub fn export(
+    project: &Project,
+    options: &ExportOptions,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(Progress),
+) -> Result<&'static str, ExportError> {
+    let total_ms = project.total_ms();
+    if project.scenes.is_empty() || total_ms == 0 {
+        return Err(ExportError::Empty);
+    }
+    let ffmpeg = match &options.ffmpeg {
+        Some(p) => p.clone(),
+        None => mv_media::find_ffmpeg()?,
+    };
+    // yuv420p needs even dimensions.
+    let width = project.settings.width.max(2) & !1;
+    let height = project.settings.height.max(2) & !1;
+    let fps = project.settings.fps.max(1) as u64;
+    let frames = (total_ms * fps).div_ceil(1000);
+
+    let images = ImageCache::new(ImageCache::side_for_output(width, height));
+    let failed = images.preload(project);
+    if !failed.is_empty() {
+        return Err(ExportError::Images(failed.join("\n")));
+    }
+    let renderer = Renderer::new();
+    let encoder = pick_encoder(&ffmpeg);
+
+    let mut child = command(&ffmpeg)
+        .args(ffmpeg_args(project, width, height, &encoder, &options.output))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stderr = child.stderr.take().expect("piped");
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        stderr.read_to_string(&mut s).ok();
+        s
+    });
+    let mut stdin = child.stdin.take().expect("piped");
+    let started = Instant::now();
+    let batch = (rayon::current_num_threads() * 2).max(4) as u64;
+
+    let mut result = Ok(());
+    let mut frame = 0;
+    while frame < frames {
+        if cancel.load(Ordering::Relaxed) {
+            result = Err(ExportError::Cancelled);
+            break;
+        }
+        let end = (frame + batch).min(frames);
+        let rendered: Vec<Pixmap> = (frame..end)
+            .into_par_iter()
+            .map(|f| {
+                let mut p = Pixmap::new(width, height).expect("size");
+                renderer.render(project, &images, f * 1000 / fps, &mut p, Quality::High);
+                p
+            })
+            .collect();
+        if let Err(e) = rendered.iter().try_for_each(|p| stdin.write_all(p.data())) {
+            result = Err(e.into());
+            break;
+        }
+        frame = end;
+        progress(Progress { frame, total: frames, elapsed_s: started.elapsed().as_secs_f32() });
+    }
+    drop(stdin);
+    if result.is_err() {
+        child.kill().ok();
+    }
+    let status = child.wait()?;
+    let err = err_thread.join().unwrap_or_default();
+    match result {
+        Err(ExportError::Io(_)) | Ok(()) if !status.success() => {
+            std::fs::remove_file(&options.output).ok();
+            Err(ExportError::Encode(err.trim().to_string()))
+        }
+        Err(e) => {
+            std::fs::remove_file(&options.output).ok();
+            Err(e)
+        }
+        Ok(()) => Ok(encoder.name),
+    }
+}
+
+/// Writes a single frame as PNG (for checking a look without exporting).
+pub fn save_frame_png(project: &Project, t_ms: u64, path: &Path) -> Result<(), ExportError> {
+    let (w, h) = (project.settings.width, project.settings.height);
+    let images = ImageCache::new(ImageCache::side_for_output(w, h));
+    let failed = images.preload(project);
+    if !failed.is_empty() {
+        return Err(ExportError::Images(failed.join("\n")));
+    }
+    let frame = Renderer::new().frame(project, &images, t_ms, w, h, Quality::High);
+    frame.save_png(path).map_err(|e| ExportError::Encode(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mv_core::MediaKind;
+
+    #[test]
+    fn audio_args_trim_delay_and_fade() {
+        let mut p = Project::new(1280, 720);
+        let id = p.add_media("a", "/a.png", MediaKind::Image, None);
+        p.insert_images(0, &[id, id], mv_core::Template::Single);
+        let song = p.add_media("s", "/song.mp3", MediaKind::Audio, Some(60_000));
+        p.set_audio(song);
+        let a = p.audio.as_mut().unwrap();
+        a.source_start_ms = 2000;
+        a.timeline_start_ms = 500;
+        let args = ffmpeg_args(&p, 1280, 720, &Encoder { name: "libx264", args: vec![] }, Path::new("o.mp4")).join(" ");
+        assert!(args.contains("-ss 2.000 -i /song.mp3"), "{args}");
+        assert!(args.contains("atrim=0:58.000,adelay=500|500,volume=1.000,afade=t=out:st=4.500:d=1.500,apad"), "{args}");
+        assert!(args.ends_with("-t 6.000 o.mp4"), "{args}");
+    }
+}

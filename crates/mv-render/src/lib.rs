@@ -1,0 +1,269 @@
+//! Draws one frame of a project at a given time. The same code renders the
+//! editor preview (small) and the exported video (full size), so what you see is
+//! what you get.
+
+mod images;
+mod text;
+
+use mv_core::template::pixel_rects;
+use mv_core::{Fit, Motion, Project, Scene, TransitionKind};
+use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
+
+pub use images::{load_image, shrink, to_pixmap, ImageCache, ImageSource};
+pub use text::TextRenderer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// Bilinear sampling, for interactive preview.
+    Fast,
+    /// Bicubic sampling when enlarging, for export.
+    High,
+}
+
+#[derive(Default)]
+pub struct Renderer {
+    text: TextRenderer,
+}
+
+/// Where a picture lands inside its cell, in output pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+/// Computes how a `iw`×`ih` picture is placed in a cell `rect` at motion progress `m` (0–1).
+pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv_core::Rect, iw: f32, ih: f32) -> Placement {
+    let base = match cell.fit {
+        Fit::Cover => (rect.w / iw).max(rect.h / ih),
+        Fit::Contain => (rect.w / iw).min(rect.h / ih),
+    };
+    let m = m.clamp(0.0, 1.0);
+    let amount = amount.clamp(0.0, 0.5);
+    let (mut px, mut py) = (cell.pan_x.clamp(-1.0, 1.0), cell.pan_y.clamp(-1.0, 1.0));
+    let motion_zoom = match motion {
+        Motion::None | Motion::Auto => 1.0,
+        Motion::ZoomIn => 1.0 + amount * m,
+        Motion::ZoomOut => 1.0 + amount * (1.0 - m),
+        Motion::PanLeft | Motion::PanRight | Motion::PanUp | Motion::PanDown => 1.0 + amount,
+    };
+    let sweep = -1.0 + 2.0 * m;
+    match motion {
+        Motion::PanLeft => px = sweep,
+        Motion::PanRight => px = -sweep,
+        Motion::PanUp => py = sweep,
+        Motion::PanDown => py = -sweep,
+        _ => {}
+    }
+    let scale = base * cell.zoom.max(0.1) * motion_zoom;
+    let (dw, dh) = (iw * scale, ih * scale);
+    let (ox, oy) = ((dw - rect.w).max(0.0), (dh - rect.h).max(0.0));
+    Placement {
+        x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0,
+        y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0,
+        scale,
+    }
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cell rectangles of a scene for a target of `w`×`h` pixels.
+    pub fn cell_rects(project: &Project, scene: &Scene, w: f32, h: f32) -> Vec<mv_core::Rect> {
+        let gap = project.settings.cell_gap * w.min(h);
+        pixel_rects(scene.template, scene.ratio, w, h, gap)
+    }
+
+    /// Renders the frame at `t_ms` into `target`. The target may be any size with
+    /// the project's aspect ratio; everything scales with it.
+    pub fn render(&self, project: &Project, images: &dyn ImageSource, t_ms: u64, target: &mut Pixmap, quality: Quality) {
+        let bg = project.settings.background;
+        target.fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+        let (w, h) = (target.width() as f32, target.height() as f32);
+
+        if let Some((i, local)) = project.scene_at(t_ms) {
+            let scene = &project.scenes[i];
+            let tr = scene.transition;
+            let in_transition = i > 0 && tr.kind != TransitionKind::None && tr.duration_ms > 0 && local < tr.duration_ms;
+            if in_transition {
+                let prev = &project.scenes[i - 1];
+                // The previous scene keeps moving through the transition.
+                let prev_local = prev.duration_ms + local;
+                let p = ease(local as f32 / tr.duration_ms as f32);
+                let mut draw = |s: &Scene, idx: usize, at: u64, alpha: f32, dx: f32, dy: f32| {
+                    self.draw_scene(project, images, s, idx, at, target, alpha, dx, dy, quality)
+                };
+                match tr.kind {
+                    TransitionKind::Crossfade => {
+                        draw(prev, i - 1, prev_local, 1.0, 0.0, 0.0);
+                        draw(scene, i, local, p, 0.0, 0.0);
+                    }
+                    TransitionKind::FadeBlack => {
+                        target.fill(tiny_skia::Color::BLACK);
+                        if p < 0.5 {
+                            self.draw_scene(project, images, prev, i - 1, prev_local, target, 1.0 - 2.0 * p, 0.0, 0.0, quality);
+                        } else {
+                            self.draw_scene(project, images, scene, i, local, target, 2.0 * p - 1.0, 0.0, 0.0, quality);
+                        }
+                    }
+                    TransitionKind::SlideLeft => {
+                        draw(prev, i - 1, prev_local, 1.0, -p * w, 0.0);
+                        draw(scene, i, local, 1.0, (1.0 - p) * w, 0.0);
+                    }
+                    TransitionKind::SlideUp => {
+                        draw(prev, i - 1, prev_local, 1.0, 0.0, -p * h);
+                        draw(scene, i, local, 1.0, 0.0, (1.0 - p) * h);
+                    }
+                    TransitionKind::None => unreachable!(),
+                }
+            } else {
+                self.draw_scene(project, images, scene, i, local, target, 1.0, 0.0, 0.0, quality);
+            }
+        }
+
+        if project.subtitle.enabled {
+            let text: Vec<&str> = project.lyrics_at(t_ms).map(|l| l.text.as_str()).collect();
+            if !text.is_empty() {
+                self.text.draw_subtitle(target, &text.join("\n"), &project.subtitle, 1.0);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_scene(
+        &self,
+        project: &Project,
+        images: &dyn ImageSource,
+        scene: &Scene,
+        scene_index: usize,
+        local_ms: u64,
+        target: &mut Pixmap,
+        alpha: f32,
+        dx: f32,
+        dy: f32,
+        quality: Quality,
+    ) {
+        if alpha <= 0.0 {
+            return;
+        }
+        if alpha < 1.0 {
+            // Fade the whole scene as one layer so its background doesn't darken what's below.
+            let mut layer = Pixmap::new(target.width(), target.height()).expect("same size");
+            self.draw_scene(project, images, scene, scene_index, local_ms, &mut layer, 1.0, dx, dy, quality);
+            let paint = PixmapPaint { opacity: alpha, ..PixmapPaint::default() };
+            target.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
+            return;
+        }
+        let (w, h) = (target.width() as f32, target.height() as f32);
+        let bg = project.settings.background;
+        if let Some(r) = Rect::from_xywh(dx, dy, w, h) {
+            target.fill_rect(r, &text::paint(bg, 1.0), Transform::identity(), None);
+        }
+        let m = local_ms as f32 / scene.duration_ms.max(1) as f32;
+        for (ci, rect) in Self::cell_rects(project, scene, w, h).into_iter().enumerate() {
+            let Some(cell) = scene.cells.get(ci) else { continue };
+            let Some(img) = cell.media.and_then(|id| images.image(id)) else { continue };
+            let motion = cell.motion.resolve(scene_index, ci);
+            let pl = place(cell, motion, project.settings.motion_amount, m, rect, img.width() as f32, img.height() as f32);
+            // Bicubic only pays off when enlarging; pictures are pre-shrunk close to output size.
+            let filter = match quality {
+                Quality::High if pl.scale > 1.0 => FilterQuality::Bicubic,
+                _ => FilterQuality::Bilinear,
+            };
+            let transform = Transform::from_row(pl.scale, 0.0, 0.0, pl.scale, pl.x + dx, pl.y + dy);
+            let pattern = Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, 1.0, transform);
+            let paint = Paint { shader: pattern, anti_alias: false, ..Paint::default() };
+            // Only the part of the picture inside the cell is drawn.
+            let visible = Rect::from_xywh(rect.x + dx, rect.y + dy, rect.w, rect.h);
+            if let Some(r) = visible {
+                target.fill_rect(r, &paint, Transform::identity(), None);
+            }
+        }
+    }
+
+    /// Convenience: renders a new `width`×`height` frame.
+    pub fn frame(&self, project: &Project, images: &dyn ImageSource, t_ms: u64, width: u32, height: u32, quality: Quality) -> Pixmap {
+        let mut p = Pixmap::new(width.max(1), height.max(1)).expect("non-zero size");
+        self.render(project, images, t_ms, &mut p, quality);
+        p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mv_core::{Cell, MediaKind, Template};
+    use std::sync::Arc;
+
+    fn solid(w: u32, h: u32, rgb: (u8, u8, u8)) -> Arc<Pixmap> {
+        let mut p = Pixmap::new(w, h).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(rgb.0, rgb.1, rgb.2, 255));
+        Arc::new(p)
+    }
+
+    fn px(p: &Pixmap, x: u32, y: u32) -> (u8, u8, u8) {
+        let c = p.pixel(x, y).unwrap();
+        (c.red(), c.green(), c.blue())
+    }
+
+    #[test]
+    fn cover_fills_the_frame_and_contain_letterboxes() {
+        let cell = Cell::default();
+        let rect = mv_core::Rect::new(0.0, 0.0, 160.0, 90.0);
+        let pl = place(&cell, Motion::None, 0.0, 0.0, rect, 100.0, 100.0);
+        assert_eq!(pl.scale, 1.6);
+        assert_eq!((pl.x, pl.y), (0.0, -35.0));
+        let contain = Cell { fit: Fit::Contain, ..Cell::default() };
+        let pl = place(&contain, Motion::None, 0.0, 0.0, rect, 100.0, 100.0);
+        assert_eq!((pl.x, pl.scale), (35.0, 0.9));
+    }
+
+    #[test]
+    fn pans_sweep_across_the_overflow() {
+        let rect = mv_core::Rect::new(0.0, 0.0, 100.0, 100.0);
+        let a = place(&Cell::default(), Motion::PanLeft, 0.2, 0.0, rect, 100.0, 100.0);
+        let b = place(&Cell::default(), Motion::PanLeft, 0.2, 1.0, rect, 100.0, 100.0);
+        assert!((a.x - 0.0).abs() < 1e-4 && (b.x + 20.0).abs() < 1e-4, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn renders_two_cells_and_crossfades() {
+        let mut p = Project::new(160, 90);
+        p.settings.motion_amount = 0.0;
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        let b = p.add_media("b", "b", MediaKind::Image, None);
+        p.insert_images(0, &[a, b], Template::Columns2);
+        p.insert_images(1, &[b], Template::Single);
+        p.scenes[1].transition = mv_core::Transition { kind: TransitionKind::Crossfade, duration_ms: 1000 };
+        let cache = ImageCache::new(1000);
+        cache.insert(a, solid(10, 10, (255, 0, 0)));
+        cache.insert(b, solid(10, 10, (0, 0, 255)));
+        let r = Renderer::new();
+
+        let f = r.frame(&p, &cache, 0, 160, 90, Quality::High);
+        assert_eq!(px(&f, 10, 45), (255, 0, 0));
+        assert_eq!(px(&f, 150, 45), (0, 0, 255));
+
+        // Halfway through the crossfade the left half is a red/blue mix.
+        let f = r.frame(&p, &cache, 3500, 160, 90, Quality::High);
+        let (red, _, blue) = px(&f, 10, 45);
+        assert!(red > 100 && blue > 100, "{red} {blue}");
+    }
+
+    #[test]
+    fn draws_korean_subtitles() {
+        let mut p = Project::new(640, 360);
+        p.lyrics = vec![mv_core::Lyric { start_ms: 0, end_ms: 1000, text: "안녕하세요 가사".into() }];
+        let f = Renderer::new().frame(&p, &ImageCache::new(10), 500, 640, 360, Quality::High);
+        let white = (0..640).flat_map(|x| (240..360).map(move |y| (x, y))).filter(|&(x, y)| px(&f, x, y).0 > 220).count();
+        assert!(white > 100, "subtitle pixels: {white}");
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "mv-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mvtool"
+path = "src/main.rs"
+
+[dependencies]
+mv-core.workspace = true
+mv-media.workspace = true
+mv-export.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }

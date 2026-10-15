@@ -1,0 +1,343 @@
+//! Project data model. Everything here is plain data that serializes to `.mvproj` JSON.
+//!
+//! The main track is a list of [`Scene`]s that play back to back (magnetic):
+//! a scene has no start time of its own, only a duration, so there are never gaps.
+
+use serde::{Deserialize, Serialize};
+
+use crate::template::Template;
+
+pub type MediaId = u32;
+pub type SceneId = u32;
+
+pub const PROJECT_VERSION: u32 = 1;
+pub const MIN_SCENE_MS: u64 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+impl Rgba {
+    pub const BLACK: Rgba = Rgba(0, 0, 0, 255);
+    pub const WHITE: Rgba = Rgba(255, 255, 255, 255);
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Shown behind cells and in the gaps between them.
+    pub background: Rgba,
+    /// Gap between cells of a multi-cell frame, as a fraction of the shorter output side.
+    pub cell_gap: f32,
+    /// Duration used for newly added scenes.
+    pub default_scene_ms: u64,
+    /// Transition given to newly added scenes.
+    pub default_transition: Transition,
+    /// How far automatic zoom/pan moves, as a fraction of the cell (0.0 – 0.5).
+    pub motion_amount: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            background: Rgba::BLACK,
+            cell_gap: 0.0,
+            default_scene_ms: 3000,
+            default_transition: Transition { kind: TransitionKind::Crossfade, duration_ms: 400 },
+            motion_amount: 0.08,
+        }
+    }
+}
+
+/// Common output frame sizes offered when creating a project.
+pub const ASPECT_PRESETS: &[(&str, u32, u32)] = &[
+    ("16:9 가로", 1920, 1080),
+    ("9:16 세로", 1080, 1920),
+    ("1:1 정사각", 1080, 1080),
+    ("4:5 세로", 1080, 1350),
+    ("4:3 가로", 1440, 1080),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    Image,
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Media {
+    pub id: MediaId,
+    pub name: String,
+    /// Absolute while editing; stored relative to the project file when possible.
+    pub path: String,
+    pub kind: MediaKind,
+    /// Known duration for audio, filled in when the file is probed.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Fit {
+    /// Fill the cell and crop the overflow (default: "frame" is always full).
+    #[default]
+    Cover,
+    /// Show the whole picture, letterboxed.
+    Contain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Motion {
+    None,
+    /// Picks a gentle zoom or pan per scene so consecutive scenes differ.
+    #[default]
+    Auto,
+    ZoomIn,
+    ZoomOut,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+}
+
+impl Motion {
+    pub const ALL: [Motion; 8] = [
+        Motion::None,
+        Motion::Auto,
+        Motion::ZoomIn,
+        Motion::ZoomOut,
+        Motion::PanLeft,
+        Motion::PanRight,
+        Motion::PanUp,
+        Motion::PanDown,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Motion::None => "없음",
+            Motion::Auto => "자동",
+            Motion::ZoomIn => "확대",
+            Motion::ZoomOut => "축소",
+            Motion::PanLeft => "왼쪽으로",
+            Motion::PanRight => "오른쪽으로",
+            Motion::PanUp => "위로",
+            Motion::PanDown => "아래로",
+        }
+    }
+
+    /// Resolves `Auto` into a concrete motion, deterministic per scene/cell.
+    pub fn resolve(self, scene_index: usize, cell_index: usize) -> Motion {
+        if self != Motion::Auto {
+            return self;
+        }
+        const CYCLE: [Motion; 4] = [Motion::ZoomIn, Motion::PanRight, Motion::ZoomOut, Motion::PanLeft];
+        CYCLE[(scene_index + cell_index) % CYCLE.len()]
+    }
+}
+
+/// One picture placed in one cell of a frame template.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cell {
+    pub media: Option<MediaId>,
+    pub fit: Fit,
+    /// Extra zoom on top of the fit, 1.0 = none.
+    pub zoom: f32,
+    /// Which part of an overflowing picture is shown, -1.0 ..= 1.0 per axis (0 = centre).
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub motion: Motion,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Cell { media: None, fit: Fit::Cover, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, motion: Motion::Auto }
+    }
+}
+
+impl Cell {
+    pub fn with_media(media: MediaId) -> Self {
+        Cell { media: Some(media), ..Cell::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TransitionKind {
+    #[default]
+    None,
+    Crossfade,
+    FadeBlack,
+    SlideLeft,
+    SlideUp,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 5] = [
+        TransitionKind::None,
+        TransitionKind::Crossfade,
+        TransitionKind::FadeBlack,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideUp,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TransitionKind::None => "없음 (컷)",
+            TransitionKind::Crossfade => "디졸브",
+            TransitionKind::FadeBlack => "검은 화면 경유",
+            TransitionKind::SlideLeft => "왼쪽으로 밀기",
+            TransitionKind::SlideUp => "위로 밀기",
+        }
+    }
+}
+
+/// Transition into a scene from the previous one. It plays during the first
+/// `duration_ms` of the scene, so it never changes the total length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: SceneId,
+    pub duration_ms: u64,
+    pub template: Template,
+    /// Position of the main divider for templates that have one (0.1 – 0.9).
+    #[serde(default = "half")]
+    pub ratio: f32,
+    /// One entry per template cell; missing entries render as empty.
+    pub cells: Vec<Cell>,
+    #[serde(default)]
+    pub transition: Transition,
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioTrack {
+    pub media: MediaId,
+    /// Where playback starts inside the source file.
+    pub source_start_ms: u64,
+    /// Where the music starts on the timeline.
+    pub timeline_start_ms: u64,
+    /// Optional cut-off length; `None` plays to the end of the file.
+    pub length_ms: Option<u64>,
+    pub volume: f32,
+    /// Fade-out applied at the end of the video.
+    pub fade_out_ms: u64,
+}
+
+impl Default for AudioTrack {
+    fn default() -> Self {
+        AudioTrack { media: 0, source_start_ms: 0, timeline_start_ms: 0, length_ms: None, volume: 1.0, fade_out_ms: 1500 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lyric {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyle {
+    pub enabled: bool,
+    /// Font size as a fraction of the output height.
+    pub size: f32,
+    pub color: Rgba,
+    pub outline: Rgba,
+    /// Outline width as a fraction of the font size.
+    pub outline_width: f32,
+    /// Distance of the last line's baseline from the bottom, as a fraction of height.
+    pub bottom: f32,
+    /// Optional box behind the text.
+    pub box_color: Option<Rgba>,
+    pub bold: bool,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        SubtitleStyle {
+            enabled: true,
+            size: 0.055,
+            color: Rgba::WHITE,
+            outline: Rgba::BLACK,
+            outline_width: 0.14,
+            bottom: 0.08,
+            box_color: None,
+            bold: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    pub bpm: f32,
+    /// Time of the first beat on the timeline.
+    pub offset_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub version: u32,
+    pub settings: Settings,
+    pub media: Vec<Media>,
+    pub scenes: Vec<Scene>,
+    pub audio: Option<AudioTrack>,
+    pub lyrics: Vec<Lyric>,
+    pub subtitle: SubtitleStyle,
+    pub beat: Option<Beat>,
+    pub next_id: u32,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Project {
+            version: PROJECT_VERSION,
+            settings: Settings::default(),
+            media: Vec::new(),
+            scenes: Vec::new(),
+            audio: None,
+            lyrics: Vec::new(),
+            subtitle: SubtitleStyle::default(),
+            beat: None,
+            next_id: 1,
+        }
+    }
+}
+
+impl Project {
+    pub fn new(width: u32, height: u32) -> Self {
+        let mut p = Project::default();
+        p.settings.width = width;
+        p.settings.height = height;
+        p
+    }
+
+    pub fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id + 1;
+        id
+    }
+
+    pub fn media(&self, id: MediaId) -> Option<&Media> {
+        self.media.iter().find(|m| m.id == id)
+    }
+
+    pub fn scene_index(&self, id: SceneId) -> Option<usize> {
+        self.scenes.iter().position(|s| s.id == id)
+    }
+}

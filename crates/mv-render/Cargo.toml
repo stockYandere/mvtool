@@ -1,0 +1,12 @@
+[package]
+name = "mv-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mv-core.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+image.workspace = true
+rayon.workspace = true
