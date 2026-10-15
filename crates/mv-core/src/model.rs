@@ -55,13 +55,8 @@ impl Default for Settings {
 }
 
 /// Common output frame sizes offered when creating a project.
-pub const ASPECT_PRESETS: &[(&str, u32, u32)] = &[
-    ("16:9 가로", 1920, 1080),
-    ("9:16 세로", 1080, 1920),
-    ("1:1 정사각", 1080, 1080),
-    ("4:5 세로", 1080, 1350),
-    ("4:3 가로", 1440, 1080),
-];
+pub const ASPECT_PRESETS: &[(&str, u32, u32)] =
+    &[("16:9 가로", 1920, 1080), ("9:16 세로", 1080, 1920), ("1:1 정사각", 1080, 1080), ("4:5 세로", 1080, 1350), ("4:3 가로", 1440, 1080)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
@@ -105,16 +100,8 @@ pub enum Motion {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 8] = [
-        Motion::None,
-        Motion::Auto,
-        Motion::ZoomIn,
-        Motion::ZoomOut,
-        Motion::PanLeft,
-        Motion::PanRight,
-        Motion::PanUp,
-        Motion::PanDown,
-    ];
+    pub const ALL: [Motion; 8] =
+        [Motion::None, Motion::Auto, Motion::ZoomIn, Motion::ZoomOut, Motion::PanLeft, Motion::PanRight, Motion::PanUp, Motion::PanDown];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -176,13 +163,8 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 5] = [
-        TransitionKind::None,
-        TransitionKind::Crossfade,
-        TransitionKind::FadeBlack,
-        TransitionKind::SlideLeft,
-        TransitionKind::SlideUp,
-    ];
+    pub const ALL: [TransitionKind; 5] =
+        [TransitionKind::None, TransitionKind::Crossfade, TransitionKind::FadeBlack, TransitionKind::SlideLeft, TransitionKind::SlideUp];
 
     pub fn label(self) -> &'static str {
         match self {

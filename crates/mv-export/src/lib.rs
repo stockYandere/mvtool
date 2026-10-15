@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use mv_core::Project;
-use mv_media::{command, MediaError};
+use mv_media::{MediaError, command};
 use mv_render::{ImageCache, Quality, Renderer};
 use rayon::prelude::*;
 use tiny_skia::Pixmap;
@@ -76,9 +76,7 @@ fn secs(ms: u64) -> String {
 fn ffmpeg_args(project: &Project, width: u32, height: u32, encoder: &Encoder, output: &Path) -> Vec<String> {
     let fps = project.settings.fps.max(1);
     let total = project.total_ms();
-    let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"]
-        .map(String::from)
-        .to_vec();
+    let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"].map(String::from).to_vec();
     a.extend(["-s".into(), format!("{width}x{height}"), "-framerate".into(), fps.to_string(), "-i".into(), "pipe:0".into()]);
     let audio = project.audio_track().filter(|_| project.audio_range().is_some());
     if let Some((track, media)) = audio {

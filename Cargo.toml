@@ -1,11 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/mv-core", "crates/mv-render", "crates/mv-media", "crates/mv-export", "crates/mv-cli"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
 
 [workspace.dependencies]
 mv-core = { path = "crates/mv-core" }

@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use mv_core::{natural_cmp, srt, MediaKind, Project, Template, Transition, TransitionKind};
-use mv_export::{export, save_frame_png, ExportOptions};
+use mv_core::{MediaKind, Project, Template, Transition, TransitionKind, natural_cmp, srt};
+use mv_export::{ExportOptions, export, save_frame_png};
 
 #[derive(Parser)]
 #[command(name = "mvtool", version, about = "사진 + 음악 + 가사로 뮤직비디오 만들기")]
@@ -230,7 +230,15 @@ fn quick(args: QuickArgs) -> Result<()> {
                 bail!("--timing lyrics에는 --lyrics가 필요합니다.");
             }
             let r = p.sync_to_lyrics(0);
-            println!("가사 맞춤: {}장면 동기화{}", r.synced, if r.lyrics_left > 0 { format!(", 사진이 모자라 가사 {}줄은 마지막 사진으로 표시", r.lyrics_left) } else { String::new() });
+            println!(
+                "가사 맞춤: {}장면 동기화{}",
+                r.synced,
+                if r.lyrics_left > 0 {
+                    format!(", 사진이 모자라 가사 {}줄은 마지막 사진으로 표시", r.lyrics_left)
+                } else {
+                    String::new()
+                }
+            );
         }
         Timing::Beats => {
             let data = audio.as_ref().context("--timing beats에는 --music이 필요합니다.")?;

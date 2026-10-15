@@ -18,12 +18,8 @@ pub trait ImageSource: Sync {
 /// is at most `max_side` pixels.
 pub fn load_image(path: &Path, max_side: u32) -> Result<Pixmap, String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let mut decoder = ImageReader::open(path)
-        .map_err(|e| err(&e))?
-        .with_guessed_format()
-        .map_err(|e| err(&e))?
-        .into_decoder()
-        .map_err(|e| err(&e))?;
+    let mut decoder =
+        ImageReader::open(path).map_err(|e| err(&e))?.with_guessed_format().map_err(|e| err(&e))?.into_decoder().map_err(|e| err(&e))?;
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| err(&e))?;
     if let Some(o) = orientation {

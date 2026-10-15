@@ -1,7 +1,7 @@
 //! SRT / WebVTT lyric parsing and writing.
 
-use crate::model::Lyric;
 use crate::Error;
+use crate::model::Lyric;
 
 /// Parses `00:01:02,345`, `01:02.345`, `62.345` or `62` into milliseconds.
 pub fn parse_time(text: &str) -> Result<u64, Error> {
@@ -51,7 +51,9 @@ pub fn parse_srt(raw: &str) -> Result<Vec<Lyric>, Error> {
         let lines: Vec<&str> = block.lines().collect();
         let Some(i) = lines.iter().position(|l| l.contains("-->")) else {
             let head = lines[0].trim_start();
-            if ["WEBVTT", "NOTE", "STYLE", "REGION"].iter().any(|k| head.starts_with(k)) || lines.len() == 1 && head.chars().all(|c| c.is_ascii_digit()) {
+            if ["WEBVTT", "NOTE", "STYLE", "REGION"].iter().any(|k| head.starts_with(k))
+                || lines.len() == 1 && head.chars().all(|c| c.is_ascii_digit())
+            {
                 continue;
             }
             return Err(Error::Srt(format!("타임코드가 없는 자막 블록이 있습니다: {}", lines[0])));
@@ -111,7 +113,8 @@ mod tests {
 
     #[test]
     fn parses_srt_and_vtt() {
-        let srt = "\u{feff}1\r\n00:00:01,000 --> 00:00:04,000\r\n첫 <i>번째</i>\r\n줄\r\n\r\n2\r\n00:00:04,000 --> 00:00:07,500\r\n두 번째\r\n";
+        let srt =
+            "\u{feff}1\r\n00:00:01,000 --> 00:00:04,000\r\n첫 <i>번째</i>\r\n줄\r\n\r\n2\r\n00:00:04,000 --> 00:00:07,500\r\n두 번째\r\n";
         let cues = parse_srt(srt).unwrap();
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0], Lyric { start_ms: 1000, end_ms: 4000, text: "첫 번째\n줄".into() });

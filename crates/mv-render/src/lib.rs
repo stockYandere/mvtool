@@ -9,7 +9,7 @@ use mv_core::template::pixel_rects;
 use mv_core::{Fit, Motion, Project, Scene, TransitionKind};
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
 
-pub use images::{load_image, shrink, to_pixmap, ImageCache, ImageSource};
+pub use images::{ImageCache, ImageSource, load_image, shrink, to_pixmap};
 pub use text::TextRenderer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,11 +59,7 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
     let scale = base * cell.zoom.max(0.1) * motion_zoom;
     let (dw, dh) = (iw * scale, ih * scale);
     let (ox, oy) = ((dw - rect.w).max(0.0), (dh - rect.h).max(0.0));
-    Placement {
-        x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0,
-        y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0,
-        scale,
-    }
+    Placement { x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0, y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0, scale }
 }
 
 fn ease(t: f32) -> f32 {

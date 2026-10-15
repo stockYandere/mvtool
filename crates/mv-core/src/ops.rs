@@ -148,7 +148,7 @@ impl Project {
     /// also covers the time before the first beat.
     pub fn sync_to_beats(&mut self, beats_per_scene: u32) -> bool {
         let Some(beat) = self.beat else { return false };
-        if !(beat.bpm > 0.0) || beats_per_scene == 0 || self.scenes.is_empty() {
+        if beat.bpm.is_nan() || beat.bpm <= 0.0 || beats_per_scene == 0 || self.scenes.is_empty() {
             return false;
         }
         let step = 60_000.0 * beats_per_scene as f64 / beat.bpm as f64;
@@ -228,6 +228,34 @@ impl Project {
             s.transition = transition;
             self.scenes.insert(index + 1 + offset, s);
         }
+    }
+
+    /// Fills the empty cells of a scene with pictures taken from the scenes after
+    /// it, in order. A following scene that gives up all its pictures is removed
+    /// and its time is added to this scene, so everything later keeps its timing.
+    /// Returns how many pictures moved.
+    pub fn fill_from_next(&mut self, index: usize) -> usize {
+        let Some(scene) = self.scenes.get_mut(index) else { return 0 };
+        let per = scene.template.cell_count();
+        scene.cells.truncate(per);
+        scene.cells.resize_with(per, Cell::default);
+        let mut moved = 0;
+        while let Some(slot) = self.scenes[index].cells.iter().position(|c| c.media.is_none()) {
+            let Some(next) = self.scenes.get_mut(index + 1) else { break };
+            if let Some(k) = next.cells.iter().position(|c| c.media.is_some()) {
+                let mut cell = next.cells.remove(k);
+                cell.pan_x = 0.0;
+                cell.pan_y = 0.0;
+                cell.zoom = 1.0;
+                self.scenes[index].cells[slot] = cell;
+                moved += 1;
+            }
+            if self.scenes[index + 1].cells.iter().all(|c| c.media.is_none()) {
+                let gone = self.scenes.remove(index + 1);
+                self.scenes[index].duration_ms += gone.duration_ms;
+            }
+        }
+        moved
     }
 
     /// Puts a picture into a specific cell (used when dropping onto the preview).
@@ -362,6 +390,24 @@ mod tests {
         assert_eq!(p.scenes.len(), 2);
         let all: Vec<_> = p.scenes.iter().flat_map(|s| s.cells.iter().filter_map(|c| c.media)).collect();
         assert_eq!(all, ids);
+    }
+
+    #[test]
+    fn filling_cells_pulls_later_pictures_and_keeps_timing() {
+        let (mut p, ids) = project_with_images(5);
+        p.insert_images(0, &ids, Template::Single);
+        p.set_template(1, Template::Columns3);
+        let after = p.scene_start_ms(4);
+        assert_eq!(p.fill_from_next(1), 2);
+        assert_eq!(p.scenes.len(), 3);
+        let s = &p.scenes[1];
+        assert_eq!(s.cells.iter().map(|c| c.media).collect::<Vec<_>>(), vec![Some(ids[1]), Some(ids[2]), Some(ids[3])]);
+        assert_eq!(s.duration_ms, 9000);
+        // The picture after the pulled ones still starts at the same time.
+        assert_eq!(p.scene_start_ms(2), after);
+        // At the end of the track there is nothing to pull.
+        p.set_template(2, Template::Grid4);
+        assert_eq!(p.fill_from_next(2), 0);
     }
 
     #[test]

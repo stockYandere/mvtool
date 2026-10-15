@@ -52,11 +52,7 @@ pub fn detect_bpm(audio: &AudioData) -> Option<(f32, u64)> {
     // Joint fine search of period and phase: the beat grid that lands on the most
     // onset energy. A tiny period error drifts a lot over a whole song.
     let score = |period: f32, ph: usize| {
-        (0..)
-            .map(|k| (ph as f32 + k as f32 * period).round() as usize)
-            .take_while(|&i| i < onset.len())
-            .map(|i| onset[i])
-            .sum::<f32>()
+        (0..).map(|k| (ph as f32 + k as f32 * period).round() as usize).take_while(|&i| i < onset.len()).map(|i| onset[i]).sum::<f32>()
     };
     let mut best_fit = (f32::MIN, rough, 0usize);
     for step in -200..=200 {

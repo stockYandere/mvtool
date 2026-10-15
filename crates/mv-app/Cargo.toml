@@ -1,0 +1,22 @@
+[package]
+name = "mv-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "mvtool-app"
+path = "src/main.rs"
+
+[dependencies]
+mv-core.workspace = true
+mv-render.workspace = true
+mv-media.workspace = true
+mv-export.workspace = true
+tiny-skia.workspace = true
+image.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+eframe = "0.36"
+rfd = "0.17"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+directories = "6"

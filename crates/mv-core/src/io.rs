@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{Project, PROJECT_VERSION};
 use crate::Error;
+use crate::model::{PROJECT_VERSION, Project};
 
 pub const EXTENSION: &str = "mvproj";
 

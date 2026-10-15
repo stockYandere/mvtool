@@ -1,6 +1,6 @@
 //! Renders frames of a project without encoding: `cargo run --release --example bench -- p.mvproj`
-use std::time::Instant;
 use mv_render::{ImageCache, Quality, Renderer};
+use std::time::Instant;
 
 fn main() {
     let path = std::env::args().nth(1).expect("project path");

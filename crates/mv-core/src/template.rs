@@ -73,10 +73,7 @@ impl Template {
 
     /// Whether `ratio` moves a divider in this template.
     pub fn uses_ratio(self) -> bool {
-        matches!(
-            self,
-            Template::Columns2 | Template::Rows2 | Template::BigLeft3 | Template::BigTop3 | Template::Grid4
-        )
+        matches!(self, Template::Columns2 | Template::Rows2 | Template::BigLeft3 | Template::BigTop3 | Template::Grid4)
     }
 
     /// Cell rectangles in normalized coordinates. `ratio` is the main divider position.
@@ -89,25 +86,15 @@ impl Template {
             Template::Rows2 => vec![Rect::new(0.0, 0.0, 1.0, r), Rect::new(0.0, r, 1.0, 1.0 - r)],
             Template::Columns3 => (0..3).map(|i| Rect::new(i as f32 * third, 0.0, third, 1.0)).collect(),
             Template::Rows3 => (0..3).map(|i| Rect::new(0.0, i as f32 * third, 1.0, third)).collect(),
-            Template::BigLeft3 => vec![
-                Rect::new(0.0, 0.0, r, 1.0),
-                Rect::new(r, 0.0, 1.0 - r, 0.5),
-                Rect::new(r, 0.5, 1.0 - r, 0.5),
-            ],
-            Template::BigTop3 => vec![
-                Rect::new(0.0, 0.0, 1.0, r),
-                Rect::new(0.0, r, 0.5, 1.0 - r),
-                Rect::new(0.5, r, 0.5, 1.0 - r),
-            ],
+            Template::BigLeft3 => vec![Rect::new(0.0, 0.0, r, 1.0), Rect::new(r, 0.0, 1.0 - r, 0.5), Rect::new(r, 0.5, 1.0 - r, 0.5)],
+            Template::BigTop3 => vec![Rect::new(0.0, 0.0, 1.0, r), Rect::new(0.0, r, 0.5, 1.0 - r), Rect::new(0.5, r, 0.5, 1.0 - r)],
             Template::Grid4 => vec![
                 Rect::new(0.0, 0.0, r, 0.5),
                 Rect::new(r, 0.0, 1.0 - r, 0.5),
                 Rect::new(0.0, 0.5, r, 0.5),
                 Rect::new(r, 0.5, 1.0 - r, 0.5),
             ],
-            Template::Grid6 => (0..6)
-                .map(|i| Rect::new((i % 3) as f32 * third, (i / 3) as f32 * 0.5, third, 0.5))
-                .collect(),
+            Template::Grid6 => (0..6).map(|i| Rect::new((i % 3) as f32 * third, (i / 3) as f32 * 0.5, third, 0.5)).collect(),
         }
     }
 
