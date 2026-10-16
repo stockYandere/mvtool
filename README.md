@@ -144,3 +144,15 @@ Linux 빌드에는 `libasound2-dev libxkbcommon-dev libgtk-3-dev`가 필요합�
 - 코드: 아직 정하지 않았습니다.
 - 글꼴: 나눔고딕 (SIL Open Font License, `assets/fonts/OFL.txt`)
 - Windows 배포본에 포함된 ffmpeg는 GPL 빌드입니다.
+
+## (개발용) Claude 작업 완료 알림
+
+Claude Code가 이 저장소에서 30초 넘게 걸린 작업을 끝내면 폰으로 알림을 보냅니다 (`.claude/hooks/notify.sh`,
+[iboss-ptk의 ntfy 스크립트](https://gist.github.com/iboss-ptk/3c036277237f4e483447a9f450244e58)를 요청 단위로 고친 것).
+
+1. 폰에 [ntfy](https://ntfy.sh) 앱을 설치하고, 추측하기 어려운 주제 이름(예: `mvtool-8f3k2q9z`)을 구독합니다.
+2. 클라우드 환경 설정(세션 제목 줄의 환경 메뉴 → Edit)에서
+   - 환경 변수 `NTFY_TOPIC=그 주제 이름` 추가
+   - 네트워크 Allowed domains에 `ntfy.sh` 추가
+3. 새 세션부터 적용됩니다. `NTFY_TOPIC`이 없으면 아무것도 보내지 않습니다.
+   (기준 시간은 `NOTIFY_MIN_SECONDS`로 바꿀 수 있습니다. 주제 이름을 아는 사람은 알림을 볼 수 있으니 공개하지 마세요.)
