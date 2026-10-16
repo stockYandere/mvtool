@@ -283,13 +283,18 @@ fn quick(args: QuickArgs) -> Result<()> {
 fn run_export(p: &Project, output: &Path) -> Result<()> {
     let cancel = AtomicBool::new(false);
     let mut last = 0;
-    let encoder = export(p, &ExportOptions { output: output.to_path_buf(), ffmpeg: None, quality: Default::default() }, &cancel, |pr| {
-        let pct = pr.frame * 100 / pr.total.max(1);
-        if pct >= last + 10 || pr.frame == pr.total {
-            last = pct;
-            println!("  {pct:>3}%  {}/{} 프레임  {:.1}초", pr.frame, pr.total, pr.elapsed_s);
-        }
-    })?;
+    let encoder = export(
+        p,
+        &ExportOptions { output: output.to_path_buf(), ffmpeg: None, quality: Default::default(), size: None, fps: None },
+        &cancel,
+        |pr| {
+            let pct = pr.frame * 100 / pr.total.max(1);
+            if pct >= last + 10 || pr.frame == pr.total {
+                last = pct;
+                println!("  {pct:>3}%  {}/{} 프레임  {:.1}초", pr.frame, pr.total, pr.elapsed_s);
+            }
+        },
+    )?;
     println!("완료: {} ({encoder})", output.display());
     Ok(())
 }

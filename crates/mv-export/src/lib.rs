@@ -103,8 +103,8 @@ fn secs(ms: u64) -> String {
 }
 
 /// Builds the ffmpeg arguments for this project.
-fn ffmpeg_args(project: &Project, width: u32, height: u32, encoder: &Encoder, output: &Path) -> Vec<String> {
-    let fps = project.settings.fps.max(1);
+fn ffmpeg_args(project: &Project, width: u32, height: u32, fps: u32, encoder: &Encoder, output: &Path) -> Vec<String> {
+    let fps = fps.max(1);
     let total = project.total_ms();
     let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"].map(String::from).to_vec();
     a.extend(["-s".into(), format!("{width}x{height}"), "-framerate".into(), fps.to_string(), "-i".into(), "pipe:0".into()]);
@@ -113,6 +113,9 @@ fn ffmpeg_args(project: &Project, width: u32, height: u32, encoder: &Encoder, ou
         let (start, end) = project.audio_range().unwrap();
         a.extend(["-ss".into(), secs(track.source_start_ms), "-i".into(), media.path.clone()]);
         let mut filters = vec![format!("atrim=0:{}", secs(end - start))];
+        if track.fade_in_ms > 0 {
+            filters.push(format!("afade=t=in:st=0:d={}", secs(track.fade_in_ms)));
+        }
         if start > 0 {
             filters.push(format!("adelay={start}|{start}"));
         }
@@ -136,6 +139,26 @@ pub struct ExportOptions {
     pub output: PathBuf,
     pub ffmpeg: Option<PathBuf>,
     pub quality: ExportQuality,
+    /// Output size instead of the project's (same aspect ratio expected).
+    pub size: Option<(u32, u32)>,
+    /// Frame rate instead of the project's.
+    pub fps: Option<u32>,
+}
+
+/// Export sizes offered for a project: `(label, width, height)`, from small to large,
+/// keeping the project's aspect ratio and even dimensions.
+pub fn size_choices(project: &Project) -> Vec<(String, u32, u32)> {
+    let (w, h) = (project.settings.width as f32, project.settings.height as f32);
+    let short = w.min(h);
+    let mut out: Vec<(String, u32, u32)> = [(720.0, "720p"), (1080.0, "1080p"), (1440.0, "2K"), (2160.0, "4K")]
+        .into_iter()
+        .map(|(target, name)| {
+            let k = target / short;
+            (name.to_string(), ((w * k / 2.0).round() * 2.0) as u32, ((h * k / 2.0).round() * 2.0) as u32)
+        })
+        .collect();
+    out.retain(|(_, a, b)| *a <= 4096 && *b <= 4096);
+    out
 }
 
 /// Renders and encodes the whole project. `progress` is called regularly; set
@@ -155,9 +178,10 @@ pub fn export(
         None => mv_media::find_ffmpeg()?,
     };
     // yuv420p needs even dimensions.
-    let width = project.settings.width.max(2) & !1;
-    let height = project.settings.height.max(2) & !1;
-    let fps = project.settings.fps.max(1) as u64;
+    let (w, h) = options.size.unwrap_or((project.settings.width, project.settings.height));
+    let width = w.max(2) & !1;
+    let height = h.max(2) & !1;
+    let fps = options.fps.unwrap_or(project.settings.fps).max(1) as u64;
     let frames = (total_ms * fps).div_ceil(1000);
 
     // Pictures are decoded only around the frames being rendered, so memory
@@ -177,7 +201,7 @@ pub fn export(
     let encoder = pick_encoder(&ffmpeg, options.quality, width, height);
 
     let mut child = command(&ffmpeg)
-        .args(ffmpeg_args(project, width, height, &encoder, &options.output))
+        .args(ffmpeg_args(project, width, height, fps as u32, &encoder, &options.output))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -259,6 +283,14 @@ mod tests {
     use mv_core::MediaKind;
 
     #[test]
+    fn export_sizes_keep_the_aspect() {
+        let p = Project::new(1080, 1920);
+        let sizes = size_choices(&p);
+        assert_eq!(sizes[0], ("720p".to_string(), 720, 1280));
+        assert!(sizes.iter().all(|(_, w, h)| w % 2 == 0 && h % 2 == 0 && *h <= 4096));
+    }
+
+    #[test]
     fn audio_args_trim_delay_and_fade() {
         let mut p = Project::new(1280, 720);
         let id = p.add_media("a", "/a.png", MediaKind::Image, None);
@@ -268,7 +300,7 @@ mod tests {
         let a = p.audio.as_mut().unwrap();
         a.source_start_ms = 2000;
         a.timeline_start_ms = 500;
-        let args = ffmpeg_args(&p, 1280, 720, &Encoder { name: "libx264", args: vec![] }, Path::new("o.mp4")).join(" ");
+        let args = ffmpeg_args(&p, 1280, 720, 30, &Encoder { name: "libx264", args: vec![] }, Path::new("o.mp4")).join(" ");
         assert!(args.contains("-ss 2.000 -i /song.mp3"), "{args}");
         assert!(args.contains("atrim=0:58.000,adelay=500|500,volume=1.000,afade=t=out:st=4.500:d=1.500,apad"), "{args}");
         assert!(args.ends_with("-t 6.000 o.mp4"), "{args}");

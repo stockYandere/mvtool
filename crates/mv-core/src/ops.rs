@@ -102,6 +102,7 @@ impl Project {
             ratio: template.default_ratio(),
             cells,
             transition: self.settings.default_transition,
+            look: None,
         }
     }
 
@@ -232,6 +233,42 @@ impl Project {
         copy.id = self.alloc_id();
         self.scenes.insert(index + 1, copy);
         Some(index + 1)
+    }
+
+    /// Inserts copies of `scenes` at `at` with fresh ids. Returns the new index range.
+    pub fn paste_scenes(&mut self, at: usize, scenes: &[Scene]) -> Range<usize> {
+        let at = at.min(self.scenes.len());
+        let copies: Vec<Scene> = scenes
+            .iter()
+            .map(|s| {
+                let mut c = s.clone();
+                c.id = self.alloc_id();
+                c
+            })
+            .collect();
+        let n = copies.len();
+        self.scenes.splice(at..at, copies);
+        at..at + n
+    }
+
+    /// Cuts away the part of the scene under `t` before `t` (CapCut's Q).
+    pub fn trim_start_to(&mut self, t: u64) -> bool {
+        let Some((i, local)) = self.scene_at(t) else { return false };
+        if local == 0 || self.scenes[i].duration_ms - local < MIN_SCENE_MS {
+            return false;
+        }
+        self.scenes[i].duration_ms -= local;
+        true
+    }
+
+    /// Cuts away the part of the scene under `t` after `t` (CapCut's W).
+    pub fn trim_end_to(&mut self, t: u64) -> bool {
+        let Some((i, local)) = self.scene_at(t) else { return false };
+        if local < MIN_SCENE_MS || t >= self.total_ms() {
+            return false;
+        }
+        self.scenes[i].duration_ms = local;
+        true
     }
 
     /// Splits the scene under `t` into two scenes showing the same frame.
@@ -501,6 +538,25 @@ mod tests {
         let l = lyrics_from_taps(&lines, &[500, 2500], 3000);
         assert_eq!(l.len(), 2);
         assert_eq!((l[0].start_ms, l[0].end_ms, l[1].end_ms), (500, 2500, 5500));
+    }
+
+    #[test]
+    fn paste_and_trim_like_capcut() {
+        let (mut p, ids) = project_with_images(2);
+        p.insert_images(0, &ids, Template::Single);
+        let copied = vec![p.scenes[0].clone()];
+        let r = p.paste_scenes(1, &copied);
+        assert_eq!(r, 1..2);
+        assert_ne!(p.scenes[1].id, p.scenes[0].id);
+        assert_eq!(p.scenes[1].cells, p.scenes[0].cells);
+        // Q at 1 s into the second scene: it now starts there and is 2 s long.
+        assert!(p.trim_start_to(4000));
+        assert_eq!(p.scenes[1].duration_ms, 2000);
+        assert_eq!(p.total_ms(), 8000);
+        // W at 0.5 s into the first scene.
+        assert!(p.trim_end_to(500));
+        assert_eq!(p.scenes[0].duration_ms, 500);
+        assert!(!p.trim_start_to(500), "trimming at a scene boundary does nothing");
     }
 
     #[test]

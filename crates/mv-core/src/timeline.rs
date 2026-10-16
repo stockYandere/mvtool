@@ -68,7 +68,7 @@ mod tests {
     use crate::template::Template;
 
     fn scene(id: u32, ms: u64) -> Scene {
-        Scene { id, duration_ms: ms, template: Template::Single, ratio: 0.5, cells: vec![], transition: Transition::default() }
+        Scene { id, duration_ms: ms, template: Template::Single, ratio: 0.5, cells: vec![], transition: Transition::default(), look: None }
     }
 
     #[test]

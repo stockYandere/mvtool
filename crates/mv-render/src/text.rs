@@ -9,6 +9,25 @@ use ab_glyph::{Font, FontArc, FontVec, GlyphId, OutlineCurve, PxScale, ScaleFont
 use mv_core::{Rgba, SubtitleStyle};
 use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
+/// Animation state of a text block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFx {
+    /// Scale around the block centre.
+    pub scale: f32,
+    /// Vertical offset, as a fraction of the frame height.
+    pub dy: f32,
+    /// Clockwise rotation in degrees.
+    pub rotation: f32,
+    /// Fraction of the characters shown (typewriter).
+    pub reveal: f32,
+}
+
+impl Default for TextFx {
+    fn default() -> Self {
+        TextFx { scale: 1.0, dy: 0.0, rotation: 0.0, reveal: 1.0 }
+    }
+}
+
 pub struct TextRenderer {
     regular: FontArc,
     bold: FontArc,
@@ -205,9 +224,9 @@ impl TextRenderer {
     }
 
     /// Draws subtitle text centred near the bottom of the frame.
-    pub fn draw_subtitle(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, alpha: f32) {
+    pub fn draw_subtitle(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, alpha: f32, fx: TextFx) {
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
-        self.draw_block(pixmap, text, style, w / 2.0, h * (1.0 - style.bottom), alpha);
+        self.draw_block(pixmap, text, style, w / 2.0, h * (1.0 - style.bottom), alpha, fx);
     }
 
     /// Size of a wrapped text block as `(width, height)` in pixels of a `w`×`h` frame,
@@ -223,7 +242,11 @@ impl TextRenderer {
     }
 
     /// Draws wrapped text centred on `cx`, with the last line's baseline at `baseline_y`.
-    pub fn draw_block(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, cx: f32, baseline_y: f32, alpha: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_block(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, cx: f32, baseline_y: f32, alpha: f32, fx: TextFx) {
+        if alpha <= 0.0 {
+            return;
+        }
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
         let size = (style.size * h).max(4.0);
         let scale = PxScale::from(size);
@@ -233,8 +256,17 @@ impl TextRenderer {
             return;
         }
         let line_h = size * 1.3;
-        let last_baseline = baseline_y;
+        let last_baseline = baseline_y + fx.dy * h;
         let stroke_w = style.outline_width * size * 2.0;
+        // Scale and rotate around the centre of the block.
+        let centre_y = last_baseline - ((lines.len() - 1) as f32 * line_h + size * 0.95) / 2.0;
+        let ts = Transform::from_translate(cx, centre_y)
+            .pre_rotate(fx.rotation)
+            .pre_scale(fx.scale.max(0.01), fx.scale.max(0.01))
+            .pre_translate(-cx, -centre_y);
+        // Typewriter: only the first characters, keeping the full text's line layout.
+        let total: usize = lines.iter().map(|l| l.chars().count()).sum();
+        let mut budget = (total as f32 * fx.reveal.clamp(0.0, 1.0)).ceil() as usize;
 
         if let Some(bg) = style.box_color {
             let widest = lines.iter().map(|l| self.width(font, scale, l)).fold(0.0, f32::max);
@@ -242,19 +274,21 @@ impl TextRenderer {
             let top = last_baseline - (lines.len() - 1) as f32 * line_h - size * 0.95 - pad;
             let bottom = last_baseline + size * 0.3 + pad;
             if let Some(r) = Rect::from_ltrb(cx - widest / 2.0 - pad, top, cx + widest / 2.0 + pad, bottom) {
-                pixmap.fill_rect(r, &paint(bg, alpha), Transform::identity(), None);
+                pixmap.fill_rect(r, &paint(bg, alpha), ts, None);
             }
         }
 
         for (i, line) in lines.iter().enumerate() {
             let baseline = last_baseline - (lines.len() - 1 - i) as f32 * line_h;
             let x = cx - self.width(font, scale, line) / 2.0;
-            let Some(path) = self.line_path(font, scale, line, x, baseline) else { continue };
+            let shown: String = line.chars().take(budget).collect();
+            budget = budget.saturating_sub(line.chars().count());
+            let Some(path) = self.line_path(font, scale, &shown, x, baseline) else { continue };
             if stroke_w > 0.0 && style.outline.3 > 0 {
                 let stroke = Stroke { width: stroke_w, line_join: LineJoin::Round, ..Stroke::default() };
-                pixmap.stroke_path(&path, &paint(style.outline, alpha), &stroke, Transform::identity(), None);
+                pixmap.stroke_path(&path, &paint(style.outline, alpha), &stroke, ts, None);
             }
-            pixmap.fill_path(&path, &paint(style.color, alpha), FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(&path, &paint(style.color, alpha), FillRule::Winding, ts, None);
         }
     }
 }
@@ -270,12 +304,12 @@ mod tests {
         assert!(name.contains("나눔") || name.contains("Nanum"), "{name}");
         let style = SubtitleStyle { font: Some(path.to_string_lossy().into_owned()), ..SubtitleStyle::default() };
         let mut pixmap = tiny_skia::Pixmap::new(320, 180).unwrap();
-        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0);
+        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0, TextFx::default());
         assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
         // A missing font falls back to the bundled one instead of drawing nothing.
         let style = SubtitleStyle { font: Some("/nope.ttf".into()), ..SubtitleStyle::default() };
         let mut pixmap = tiny_skia::Pixmap::new(320, 180).unwrap();
-        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0);
+        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0, TextFx::default());
         assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
     }
 }

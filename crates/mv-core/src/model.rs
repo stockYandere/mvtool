@@ -39,6 +39,8 @@ pub struct Settings {
     pub default_transition: Transition,
     /// How far automatic zoom/pan moves, as a fraction of the cell (0.0 – 0.5).
     pub motion_amount: f32,
+    /// Colour look for every scene that doesn't set its own.
+    pub look: Look,
 }
 
 impl Default for Settings {
@@ -53,6 +55,7 @@ impl Default for Settings {
             default_scene_ms: 3000,
             default_transition: Transition { kind: TransitionKind::Crossfade, duration_ms: 400 },
             motion_amount: 0.08,
+            look: Look::default(),
         }
     }
 }
@@ -80,6 +83,104 @@ pub struct Media {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Filter {
+    #[default]
+    None,
+    Mono,
+    Vintage,
+    Warm,
+    Cool,
+    Vivid,
+    Faded,
+    Film,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 8] =
+        [Filter::None, Filter::Mono, Filter::Vintage, Filter::Warm, Filter::Cool, Filter::Vivid, Filter::Faded, Filter::Film];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::None => "원본",
+            Filter::Mono => "흑백",
+            Filter::Vintage => "빈티지",
+            Filter::Warm => "따뜻하게",
+            Filter::Cool => "차갑게",
+            Filter::Vivid => "선명하게",
+            Filter::Faded => "바랜 느낌",
+            Filter::Film => "필름",
+        }
+    }
+}
+
+/// Colour look: a filter preset plus manual adjustments (each -1 ..= 1, 0 = unchanged).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub filter: Filter,
+    /// How strongly the filter applies, 0 – 1.
+    pub strength: f32,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Positive = warmer (orange), negative = cooler (blue).
+    pub warmth: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { filter: Filter::None, strength: 1.0, brightness: 0.0, contrast: 0.0, saturation: 0.0, warmth: 0.0 }
+    }
+}
+
+impl Look {
+    pub fn is_neutral(&self) -> bool {
+        (self.filter == Filter::None || self.strength <= 0.0)
+            && [self.brightness, self.contrast, self.saturation, self.warmth].iter().all(|v| v.abs() < 1e-4)
+    }
+}
+
+/// A framing of a picture inside its cell: extra zoom and pan.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { zoom: 1.0, pan_x: 0.0, pan_y: 0.0 }
+    }
+}
+
+/// How text (or an overlay) enters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextAnim {
+    #[default]
+    None,
+    Fade,
+    Pop,
+    Rise,
+    Typewriter,
+}
+
+impl TextAnim {
+    pub const ALL: [TextAnim; 5] = [TextAnim::None, TextAnim::Fade, TextAnim::Pop, TextAnim::Rise, TextAnim::Typewriter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TextAnim::None => "없음",
+            TextAnim::Fade => "서서히",
+            TextAnim::Pop => "톡 튀어나오기",
+            TextAnim::Rise => "아래에서 떠오르기",
+            TextAnim::Typewriter => "타자기",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Fit {
     /// Fill the cell and crop the overflow (default: "frame" is always full).
     #[default]
@@ -100,11 +201,22 @@ pub enum Motion {
     PanRight,
     PanUp,
     PanDown,
+    /// From the cell's `start_view` to its `end_view` (keyframes).
+    Custom,
 }
 
 impl Motion {
-    pub const ALL: [Motion; 8] =
-        [Motion::None, Motion::Auto, Motion::ZoomIn, Motion::ZoomOut, Motion::PanLeft, Motion::PanRight, Motion::PanUp, Motion::PanDown];
+    pub const ALL: [Motion; 9] = [
+        Motion::None,
+        Motion::Auto,
+        Motion::ZoomIn,
+        Motion::ZoomOut,
+        Motion::PanLeft,
+        Motion::PanRight,
+        Motion::PanUp,
+        Motion::PanDown,
+        Motion::Custom,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -116,6 +228,7 @@ impl Motion {
             Motion::PanRight => "오른쪽으로",
             Motion::PanUp => "위로",
             Motion::PanDown => "아래로",
+            Motion::Custom => "직접 지정 (시작→끝)",
         }
     }
 
@@ -141,11 +254,26 @@ pub struct Cell {
     pub pan_x: f32,
     pub pan_y: f32,
     pub motion: Motion,
+    /// Quarter turns clockwise (0 – 3), for pictures saved sideways.
+    pub rotate: u8,
+    /// Keyframes for [`Motion::Custom`].
+    pub start_view: View,
+    pub end_view: View,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { media: None, fit: Fit::Cover, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, motion: Motion::Auto }
+        Cell {
+            media: None,
+            fit: Fit::Cover,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            motion: Motion::Auto,
+            rotate: 0,
+            start_view: View::default(),
+            end_view: View { zoom: 1.15, ..View::default() },
+        }
     }
 }
 
@@ -201,6 +329,9 @@ pub struct Scene {
     pub cells: Vec<Cell>,
     #[serde(default)]
     pub transition: Transition,
+    /// Colour look for this scene only; `None` uses the project look.
+    #[serde(default)]
+    pub look: Option<Look>,
 }
 
 fn half() -> f32 {
@@ -220,11 +351,13 @@ pub struct AudioTrack {
     pub volume: f32,
     /// Fade-out applied at the end of the video.
     pub fade_out_ms: u64,
+    /// Fade-in at the start of the music.
+    pub fade_in_ms: u64,
 }
 
 impl Default for AudioTrack {
     fn default() -> Self {
-        AudioTrack { media: 0, source_start_ms: 0, timeline_start_ms: 0, length_ms: None, volume: 1.0, fade_out_ms: 1500 }
+        AudioTrack { media: 0, source_start_ms: 0, timeline_start_ms: 0, length_ms: None, volume: 1.0, fade_out_ms: 1500, fade_in_ms: 0 }
     }
 }
 
@@ -252,6 +385,8 @@ pub struct SubtitleStyle {
     pub bold: bool,
     /// A font file to use instead of the bundled Nanum Gothic.
     pub font: Option<String>,
+    /// How each line enters.
+    pub anim: TextAnim,
 }
 
 impl Default for SubtitleStyle {
@@ -266,6 +401,7 @@ impl Default for SubtitleStyle {
             box_color: None,
             bold: true,
             font: None,
+            anim: TextAnim::None,
         }
     }
 }
@@ -295,6 +431,10 @@ pub struct Overlay {
     /// size and `y` the baseline, both as fractions of the frame height.
     pub text: Option<String>,
     pub color: Rgba,
+    /// Clockwise rotation in degrees.
+    pub rotation: f32,
+    /// How it enters (Fade uses `fade_ms`).
+    pub anim: TextAnim,
 }
 
 impl Default for Overlay {
@@ -313,6 +453,8 @@ impl Default for Overlay {
             fade_ms: 200,
             text: None,
             color: Rgba::WHITE,
+            rotation: 0.0,
+            anim: TextAnim::Fade,
         }
     }
 }

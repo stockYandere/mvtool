@@ -42,9 +42,19 @@ pub enum Action {
     SaveAs,
 }
 
+/// What Ctrl+C put on the clipboard.
+#[derive(Clone, Default)]
+pub enum Clipboard {
+    #[default]
+    Empty,
+    Scenes(Vec<mv_core::Scene>),
+    Overlays(Vec<mv_core::Overlay>),
+}
+
 enum Dialog {
     NewProject,
     Message(String, String),
+    ExportDone(String, PathBuf),
     Missing(Vec<PathBuf>),
     Export,
     Unsaved(Box<Action>),
@@ -76,6 +86,15 @@ pub struct MvApp {
     recent: Vec<PathBuf>,
     export_quality: mv_export::ExportQuality,
     export_srt: bool,
+    /// Export size override (`None` = project size) and frame rate.
+    export_size: Option<(u32, u32)>,
+    export_fps: u32,
+    pub clipboard: Clipboard,
+    /// Copy happened: also put text on the OS clipboard, because the window
+    /// system only reports Ctrl+V when the clipboard holds text.
+    announce_copy: bool,
+    /// Preview fills the whole window.
+    pub fullscreen: bool,
     export: Option<ExportJob>,
     status: (String, Instant),
     actions: Vec<Action>,
@@ -125,6 +144,11 @@ impl MvApp {
             recent: load_recent(),
             export_quality: mv_export::ExportQuality::Standard,
             export_srt: false,
+            export_size: None,
+            export_fps: 30,
+            clipboard: Clipboard::Empty,
+            announce_copy: false,
+            fullscreen: false,
             export: None,
             status: (String::new(), Instant::now()),
             actions: Vec::new(),
@@ -239,6 +263,92 @@ impl MvApp {
             // Step past the fade-in so the new overlay is visible in the preview.
             self.seek(at_ms + 300);
             self.set_status(format!("요소 {}개를 올렸습니다 · 미리보기에서 끌어 옮기고, 휠로 크기 조절", ids.len()));
+        }
+    }
+
+    /// The time the preview shows: where the pointer skims the timeline, else the playhead.
+    pub fn view_ms(&self) -> u64 {
+        self.tl.skim.filter(|_| !self.playback.is_playing()).unwrap_or(self.playhead)
+    }
+
+    pub fn copy(&mut self) {
+        if let Focus::Overlay(id) = self.focus
+            && let Some(o) = self.project.overlays.iter().find(|o| o.id == id)
+        {
+            self.clipboard = Clipboard::Overlays(vec![o.clone()]);
+            self.announce_copy = true;
+            self.set_status("요소를 복사했습니다 · Ctrl+V로 재생 위치에 붙여넣기");
+            return;
+        }
+        let scenes: Vec<_> = self.selected_indices().into_iter().map(|i| self.project.scenes[i].clone()).collect();
+        if !scenes.is_empty() {
+            self.set_status(format!("장면 {}개를 복사했습니다 · Ctrl+V로 선택한 장면 뒤에 붙여넣기", scenes.len()));
+            self.clipboard = Clipboard::Scenes(scenes);
+            self.announce_copy = true;
+        }
+    }
+
+    pub fn cut(&mut self) {
+        self.copy();
+        self.delete_selected();
+    }
+
+    pub fn paste(&mut self) {
+        match self.clipboard.clone() {
+            Clipboard::Empty => {}
+            Clipboard::Scenes(scenes) => {
+                let at = self
+                    .primary()
+                    .map(|i| i + 1)
+                    .unwrap_or_else(|| self.project.scene_at(self.playhead).map_or(self.project.scenes.len(), |(i, _)| i + 1));
+                let range = self.project.paste_scenes(at, &scenes);
+                self.select_scene(range.start, false, false);
+                self.selected = range.clone().map(|i| self.project.scenes[i].id).collect();
+                self.set_status(format!("장면 {}개를 붙여넣었습니다", range.len()));
+            }
+            Clipboard::Overlays(list) => {
+                for mut o in list {
+                    let len = o.end_ms - o.start_ms;
+                    o.id = self.project.alloc_id();
+                    o.start_ms = self.playhead;
+                    o.end_ms = self.playhead + len;
+                    self.focus = Focus::Overlay(o.id);
+                    self.project.overlays.push(o);
+                }
+                self.set_status("요소를 재생 위치에 붙여넣었습니다");
+            }
+        }
+    }
+
+    /// Splits at the playhead (Ctrl+B / S).
+    pub fn split(&mut self) {
+        if let Some(i) = self.project.split_at(self.playhead) {
+            self.selected = vec![self.project.scenes[i].id];
+            self.focus = Focus::Scenes;
+            self.set_status("재생 위치에서 장면을 나눴습니다");
+        }
+    }
+
+    /// Picks a picture file and puts it in a cell, keeping the cell's settings.
+    pub fn replace_photo(&mut self, scene: usize, cell: usize) {
+        let file = rfd::FileDialog::new()
+            .add_filter("사진", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"])
+            .pick_file();
+        if let Some(p) = file {
+            let id = self.project.add_media(&name_of(&p), &abs(&p), MediaKind::Image, None);
+            self.project.set_cell_media(scene, cell, id);
+            self.set_status(format!("사진을 바꿨습니다: {}", name_of(&p)));
+        }
+    }
+
+    /// Inserts pictures right after the scene under the playhead.
+    pub fn insert_at_playhead(&mut self, ids: &[mv_core::MediaId]) {
+        let at = self.project.scene_at(self.playhead).map_or(self.project.scenes.len(), |(i, _)| i + 1);
+        let at = if self.project.scenes.is_empty() { 0 } else { at };
+        let range = self.project.insert_images(at, ids, Template::Single);
+        if !range.is_empty() {
+            self.select_scene(range.start, false, false);
+            self.set_status(format!("사진 {}장을 {}번째 장면으로 넣었습니다", ids.len(), range.start + 1));
         }
     }
 
@@ -527,6 +637,7 @@ impl MvApp {
         if self.project.scenes.is_empty() {
             self.dialog = Some(Dialog::Message("출력할 장면이 없습니다".into(), "사진을 먼저 넣어 주세요.".into()));
         } else {
+            self.export_fps = self.project.settings.fps;
             self.dialog = Some(Dialog::Export);
         }
     }
@@ -548,7 +659,8 @@ impl MvApp {
                 out.set_extension("mp4");
             }
             self.playback.stop();
-            self.export = Some(ExportJob::start(self.project.clone(), out, ffmpeg, self.export_quality));
+            let fps = (self.export_fps != self.project.settings.fps).then_some(self.export_fps);
+            self.export = Some(ExportJob::start(self.project.clone(), out, ffmpeg, self.export_quality, self.export_size, fps));
         }
     }
 
@@ -575,8 +687,35 @@ impl MvApp {
         if pressed(ctx, cmd, Key::I) {
             self.pick_files();
         }
+        if pressed(ctx, cmd, Key::E) {
+            self.start_export();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        if pressed(ctx, cmd, Key::C) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            self.copy();
+        }
+        if pressed(ctx, cmd, Key::X) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))) {
+            self.cut();
+        }
+        if pressed(ctx, cmd, Key::V) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+            self.paste();
+        }
+        if pressed(ctx, cmd, Key::B) {
+            self.split();
+        }
+        if pressed(ctx, Modifiers::NONE, Key::Q) && self.project.trim_start_to(self.playhead) {
+            self.set_status("재생 위치 앞부분을 잘라냈습니다 (Q)");
+        }
+        if pressed(ctx, Modifiers::NONE, Key::W) && self.project.trim_end_to(self.playhead) {
+            self.set_status("재생 위치 뒷부분을 잘라냈습니다 (W)");
+        }
+        if pressed(ctx, Modifiers::NONE, Key::F) || pressed(ctx, Modifiers::NONE, Key::F11) {
+            self.set_fullscreen(ctx, !self.fullscreen);
+        }
+        if self.fullscreen && pressed(ctx, Modifiers::NONE, Key::Escape) {
+            self.set_fullscreen(ctx, false);
         }
         if pressed(ctx, Modifiers::NONE, Key::Space) {
             self.toggle_play();
@@ -590,8 +729,8 @@ impl MvApp {
         {
             self.selected = vec![self.project.scenes[new].id];
         }
-        if pressed(ctx, Modifiers::NONE, Key::S) && self.project.split_at(self.playhead).is_some() {
-            self.set_status("재생 위치에서 장면을 나눴습니다");
+        if pressed(ctx, Modifiers::NONE, Key::S) {
+            self.split();
         }
         if pressed(ctx, cmd, Key::A) {
             self.selected = self.project.scenes.iter().map(|s| s.id).collect();
@@ -624,6 +763,11 @@ impl MvApp {
         if pressed(ctx, Modifiers::NONE, Key::ArrowRight) {
             self.seek(self.playhead + step);
         }
+    }
+
+    pub fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -737,13 +881,34 @@ impl MvApp {
                 Dialog::Export => {
                     ui.heading("MP4 내보내기");
                     let s = &self.project.settings;
-                    ui.label(format!("{} × {} · {}fps · {}", s.width, s.height, s.fps, srt::format_time(self.project.total_ms())));
+                    ui.label(egui::RichText::new(format!("길이 {}", srt::format_time(self.project.total_ms()))).color(theme::MUTED));
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    let (pw, ph) = (s.width, s.height);
+                    egui::Grid::new("export_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("해상도");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.export_size, None, format!("프로젝트 ({pw}×{ph})"));
+                            for (name, w, h) in mv_export::size_choices(&self.project) {
+                                if (w, h) != (pw, ph) {
+                                    ui.selectable_value(&mut self.export_size, Some((w, h)), format!("{name} ({w}×{h})"));
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("프레임");
+                        ui.horizontal(|ui| {
+                            for f in [24, 30, 60] {
+                                ui.selectable_value(&mut self.export_fps, f, format!("{f}fps"));
+                            }
+                        });
+                        ui.end_row();
                         ui.label("화질");
-                        for q in mv_export::ExportQuality::ALL {
-                            ui.selectable_value(&mut self.export_quality, q, q.label());
-                        }
+                        ui.horizontal(|ui| {
+                            for q in mv_export::ExportQuality::ALL {
+                                ui.selectable_value(&mut self.export_quality, q, q.label());
+                            }
+                        });
+                        ui.end_row();
                     });
                     if !self.project.lyrics.is_empty() {
                         ui.checkbox(&mut self.export_srt, "가사 SRT 파일도 함께 저장 (유튜브 자막용)");
@@ -755,6 +920,19 @@ impl MvApp {
                             self.choose_export_file();
                         }
                         if ui.button("취소").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::ExportDone(body, path) => {
+                    ui.heading("내보내기 완료");
+                    ui.add(egui::Label::new(body).wrap());
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary("폴더 열기")).clicked() {
+                            reveal_in_folder(path);
+                            keep = false;
+                        }
+                        if ui.button("확인").clicked() {
                             keep = false;
                         }
                     });
@@ -813,8 +991,8 @@ impl MvApp {
     }
 }
 
-impl eframe::App for MvApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl MvApp {
+    fn frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
         let loaded = self.assets.update(&ctx, &self.project);
@@ -854,7 +1032,15 @@ impl eframe::App for MvApp {
         }
         crate::lyrics_tool::keys(self, &ctx);
         self.shortcuts(&ctx);
+        if std::mem::take(&mut self.announce_copy) {
+            ctx.copy_text("MV Tool 클립".into());
+        }
 
+        if self.fullscreen {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| preview::show(self, ui));
+            self.finish_frame(&ctx, snapshot);
+            return;
+        }
         egui::Panel::top("top").frame(egui::Frame::side_top_panel(ui.style()).inner_margin(8.0)).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").exact_size(26.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
@@ -874,11 +1060,20 @@ impl eframe::App for MvApp {
 
         crate::lyrics_tool::show(self, &ctx);
         bin::paint_drag_preview(self, &ctx);
+        self.finish_frame(&ctx, snapshot);
+    }
+}
+
+impl MvApp {
+    /// End-of-frame bookkeeping: dialogs, export progress, undo, autosave, close.
+    fn finish_frame(&mut self, ctx: &egui::Context, snapshot: Project) {
+        let ctx = ctx.clone();
         self.dialogs(&ctx);
         if let Some(job) = &mut self.export
             && let Some(result) = job.show(&ctx)
         {
             let srt_path = job.output().with_extension("srt");
+            let out_path = job.output().to_path_buf();
             let msg = match result {
                 Ok(mut text) => {
                     if self.export_srt && !self.project.lyrics.is_empty() {
@@ -892,7 +1087,8 @@ impl eframe::App for MvApp {
                 Err(text) => ("내보내기 실패".to_string(), text),
             };
             self.export = None;
-            self.dialog = Some(Dialog::Message(msg.0, msg.1));
+            self.dialog =
+                Some(if msg.0 == "내보내기 완료" { Dialog::ExportDone(msg.1, out_path) } else { Dialog::Message(msg.0, msg.1) });
         }
 
         if self.project != snapshot {
@@ -917,6 +1113,12 @@ impl eframe::App for MvApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+}
+
+impl eframe::App for MvApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.frame(ui, frame);
+    }
 
     fn on_exit(&mut self) {
         if !self.dirty
@@ -924,6 +1126,22 @@ impl eframe::App for MvApp {
         {
             std::fs::remove_file(a).ok();
         }
+    }
+}
+
+/// Opens the file manager with `path` selected (or its folder).
+fn reveal_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(Path::new("."))).spawn();
     }
 }
 

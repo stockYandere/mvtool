@@ -23,12 +23,27 @@ pub struct TimelineState {
     pub pps: f32,
     drag: Option<Drag>,
     fit_next: bool,
+    /// Show the frame under the pointer while hovering the timeline (CapCut's skimming).
+    pub skimming: bool,
+    /// Time under the pointer while skimming.
+    pub skim: Option<u64>,
+    menu: Option<MenuTarget>,
 }
 
 impl Default for TimelineState {
     fn default() -> Self {
-        TimelineState { pps: 40.0, drag: None, fit_next: true }
+        TimelineState { pps: 40.0, drag: None, fit_next: true, skimming: true, skim: None, menu: None }
     }
+}
+
+/// What a right-click on the timeline was on.
+#[derive(Clone, Copy)]
+enum MenuTarget {
+    Scene(usize, u64),
+    Overlay(u32),
+    Lyric(usize),
+    Music,
+    Empty(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -36,7 +51,8 @@ enum Drag {
     Seek,
     Resize { index: usize },
     Move { from: usize, to: usize },
-    Music { start: u64, grab: u64 },
+    Music { edge: Edge, orig: (u64, u64, u64), grab: u64 },
+    Marquee { origin: Pos2 },
     Lyric { index: usize, edge: Edge, orig: (u64, u64), grab: u64 },
     Overlay { id: u32, edge: Edge, orig: (u64, u64), grab: u64 },
 }
@@ -165,8 +181,9 @@ fn toolbar(app: &mut MvApp, ui: &mut egui::Ui) {
         let has = !app.project.scenes.is_empty();
         ui.strong("타임라인");
         ui.separator();
-        if ui.add_enabled(has, egui::Button::new("나누기")).on_hover_text("재생 위치에서 장면 나누기 (S)").clicked() {
-            app.project.split_at(app.playhead);
+        if ui.add_enabled(has, egui::Button::new("나누기")).on_hover_text("재생 위치에서 장면 나누기 (Ctrl+B 또는 S)").clicked()
+        {
+            app.split();
         }
         if ui.add_enabled(app.primary().is_some(), egui::Button::new("복제")).on_hover_text("Ctrl+D").clicked()
             && let Some(new) = app.primary().and_then(|i| app.project.duplicate_scene(i))
@@ -242,6 +259,7 @@ fn toolbar(app: &mut MvApp, ui: &mut egui::Ui) {
             if ui.button("전체 보기").clicked() {
                 app.tl.fit_next = true;
             }
+            ui.toggle_value(&mut app.tl.skimming, "훑어보기").on_hover_text("타임라인 위에 마우스를 올리면 그 위치 화면을 미리 봅니다");
             ui.add(egui::Slider::new(&mut app.tl.pps, 2.0..=400.0).logarithmic(true).show_value(false).text("확대"));
         });
     });
@@ -377,10 +395,14 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                     }
                     Drag::Move { from: i, to: i }
                 }
-                None => Drag::Seek,
+                None => Drag::Marquee { origin },
             },
             Some(Row::Music) if app.project.audio.is_some() => {
-                Drag::Music { start: app.project.audio.as_ref().unwrap().timeline_start_ms, grab: ms_of(origin.x) }
+                let a = app.project.audio.as_ref().unwrap();
+                let (s0, e0) = app.project.audio_range().unwrap_or((a.timeline_start_ms, a.timeline_start_ms + 1000));
+                let edge = edge_at(origin.x, x_of(s0), x_of(e0));
+                app.focus = Focus::Music;
+                Drag::Music { edge, orig: (a.timeline_start_ms, a.source_start_ms, e0 - s0), grab: ms_of(origin.x) }
             }
             Some(Row::Lyrics) => match lyric_hit(&app.project, origin) {
                 Some(i) => {
@@ -389,7 +411,7 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                     let edge = edge_at(origin.x, x_of(l.start_ms), x_of(l.end_ms));
                     Drag::Lyric { index: i, edge, orig: (l.start_ms, l.end_ms), grab: ms_of(origin.x) }
                 }
-                None => Drag::Seek,
+                None => Drag::Marquee { origin },
             },
             Some(Row::Overlays) => match overlay_hit(&app.project, origin) {
                 Some(i) => {
@@ -398,9 +420,10 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                     let edge = edge_at(origin.x, x_of(o.start_ms), x_of(o.end_ms));
                     Drag::Overlay { id: o.id, edge, orig: (o.start_ms, o.end_ms), grab: ms_of(origin.x) }
                 }
-                None => Drag::Seek,
+                None => Drag::Marquee { origin },
             },
-            _ => Drag::Seek,
+            Some(Row::Ruler) => Drag::Seek,
+            _ => Drag::Marquee { origin },
         });
         if matches!(app.tl.drag, Some(Drag::Seek)) {
             app.playback.stop();
@@ -414,10 +437,40 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                 app.project.set_scene_duration(index, end.saturating_sub(geo.starts[index]).max(MIN_SCENE_MS));
             }
             Drag::Move { from, .. } => app.tl.drag = Some(Drag::Move { from, to: geo.insert_index(pos.x, Some(from)) }),
-            Drag::Music { start, grab } => {
-                let t = (start as i64 + ms_of(pos.x) as i64 - grab as i64).max(0) as u64;
+            Drag::Music { edge, orig, grab } => {
+                let available = app.project.audio_track().and_then(|(_, m)| m.duration_ms).unwrap_or(u64::MAX);
+                let (t0, s0, len) = (orig.0 as i64, orig.1 as i64, orig.2 as i64);
+                let d = ms_of(pos.x) as i64 - grab as i64;
                 if let Some(a) = app.project.audio.as_mut() {
-                    a.timeline_start_ms = t;
+                    match edge {
+                        Edge::Body => a.timeline_start_ms = (t0 + d).max(0) as u64,
+                        // Trim the front: later start in the song and on the timeline.
+                        Edge::Start => {
+                            let d = d.clamp(-s0.min(t0), len - MIN_SCENE_MS as i64);
+                            a.timeline_start_ms = (t0 + d) as u64;
+                            a.source_start_ms = (s0 + d) as u64;
+                            a.length_ms = Some((len - d) as u64);
+                        }
+                        Edge::End => {
+                            let max = available as i64 - s0;
+                            a.length_ms = Some((len + d).clamp(MIN_SCENE_MS as i64, max.max(MIN_SCENE_MS as i64)) as u64);
+                        }
+                    }
+                }
+            }
+            Drag::Marquee { origin } => {
+                let (x0, x1) = (origin.x.min(pos.x), origin.x.max(pos.x));
+                let (y0, y1) = (origin.y.min(pos.y), origin.y.max(pos.y));
+                let (sa, sb) = band(Row::Scenes);
+                if y0 < sb && y1 > sa {
+                    app.selected = (0..geo.starts.len())
+                        .filter(|&i| {
+                            let r = geo.scene_rect(i);
+                            r.left() < x1 && r.right() > x0
+                        })
+                        .map(|i| app.project.scenes[i].id)
+                        .collect();
+                    app.focus = if app.selected.is_empty() { Focus::Project } else { Focus::Scenes };
                 }
             }
             Drag::Lyric { index, edge, orig, grab } => {
@@ -498,6 +551,52 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
             app.focus = Focus::Lyric(i);
         }
     }
+    // Right-click menu.
+    if resp.secondary_clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let at = ms_of(pos.x);
+        app.tl.menu = Some(match row_at(pos.y) {
+            Some(Row::Scenes) => match geo.hit(pos) {
+                Some(i) => {
+                    if !app.selected.contains(&app.project.scenes[i].id) {
+                        app.select_scene(i, false, false);
+                    }
+                    MenuTarget::Scene(i, at)
+                }
+                None => MenuTarget::Empty(at),
+            },
+            Some(Row::Overlays) => match overlay_hit(&app.project, pos) {
+                Some(i) => {
+                    let id = app.project.overlays[i].id;
+                    app.focus = Focus::Overlay(id);
+                    MenuTarget::Overlay(id)
+                }
+                None => MenuTarget::Empty(at),
+            },
+            Some(Row::Lyrics) => match lyric_hit(&app.project, pos) {
+                Some(i) => {
+                    app.focus = Focus::Lyric(i);
+                    MenuTarget::Lyric(i)
+                }
+                None => MenuTarget::Empty(at),
+            },
+            Some(Row::Music) if app.project.audio.is_some() => MenuTarget::Music,
+            _ => MenuTarget::Empty(at),
+        });
+    }
+    resp.context_menu(|ui| context_menu(app, ui));
+
+    // Skimming: preview follows the pointer while hovering.
+    app.tl.skim = None;
+    if app.tl.skimming
+        && app.tl.drag.is_none()
+        && !app.playback.is_playing()
+        && let Some(pos) = resp.hover_pos()
+    {
+        app.tl.skim = Some(ms_of(pos.x).min(app.timeline_end()));
+    }
+
     let media_drop = resp.dnd_hover_payload::<DragMedia>().is_some();
     if let Some(payload) = resp.dnd_release_payload::<DragMedia>()
         && let Some(pos) = resp.interact_pointer_pos().or(resp.hover_pos())
@@ -784,6 +883,15 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
     // Video end and playhead
     let end_x = x_of(app.project.total_ms());
     painter.line_segment([Pos2::new(end_x, sa), Pos2::new(end_x, rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(60)));
+    if let Some(t) = app.tl.skim {
+        let x = x_of(t);
+        painter.line_segment([Pos2::new(x, ra), Pos2::new(x, rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(110)));
+    }
+    if let (Some(Drag::Marquee { origin }), Some(pos)) = (app.tl.drag, resp.interact_pointer_pos()) {
+        let r = Rect::from_two_pos(origin, pos);
+        painter.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.12));
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+    }
     let px = x_of(app.playhead);
     painter.line_segment([Pos2::new(px, ra), Pos2::new(px, rect.bottom())], Stroke::new(2.0, theme::ACCENT));
     painter.add(egui::Shape::convex_polygon(
@@ -800,5 +908,129 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
             FontId::proportional(12.0),
             theme::ACCENT,
         );
+    }
+}
+
+fn context_menu(app: &mut MvApp, ui: &mut egui::Ui) {
+    let Some(target) = app.tl.menu else {
+        ui.close();
+        return;
+    };
+    let can_paste = !matches!(app.clipboard, crate::app::Clipboard::Empty);
+    match target {
+        MenuTarget::Scene(i, at) => {
+            if i >= app.project.scenes.len() {
+                ui.close();
+                return;
+            }
+            if ui.button("여기서 나누기").clicked() {
+                if let Some(k) = app.project.split_at(at) {
+                    app.selected = vec![app.project.scenes[k].id];
+                }
+                ui.close();
+            }
+            if ui.button("복사  Ctrl+C").clicked() {
+                app.copy();
+                ui.close();
+            }
+            if ui.button("잘라내기  Ctrl+X").clicked() {
+                app.cut();
+                ui.close();
+            }
+            if ui.add_enabled(can_paste, egui::Button::new("뒤에 붙여넣기  Ctrl+V")).clicked() {
+                app.paste();
+                ui.close();
+            }
+            if ui.button("복제  Ctrl+D").clicked() {
+                if let Some(k) = app.project.duplicate_scene(i) {
+                    app.selected = vec![app.project.scenes[k].id];
+                }
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("사진 바꾸기…").clicked() {
+                let cell = if app.primary() == Some(i) { app.cell } else { 0 };
+                app.replace_photo(i, cell);
+                ui.close();
+            }
+            if ui.button("이 길이를 모든 장면에").clicked() {
+                let d = app.project.scenes[i].duration_ms;
+                for s in &mut app.project.scenes {
+                    s.duration_ms = d;
+                }
+                app.set_status(format!("모든 장면을 {:.1}초로 맞췄습니다", d as f32 / 1000.0));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(egui::RichText::new("삭제  Delete").color(theme::DANGER)).clicked() {
+                app.delete_selected();
+                ui.close();
+            }
+        }
+        MenuTarget::Overlay(id) => {
+            if ui.button("복사  Ctrl+C").clicked() {
+                app.focus = Focus::Overlay(id);
+                app.copy();
+                ui.close();
+            }
+            if ui.button("영상 끝까지 늘리기").clicked() {
+                let end = app.project.total_ms();
+                if let Some(o) = app.project.overlays.iter_mut().find(|o| o.id == id) {
+                    o.end_ms = end.max(o.start_ms + MIN_SCENE_MS);
+                }
+                ui.close();
+            }
+            if ui.button(egui::RichText::new("삭제").color(theme::DANGER)).clicked() {
+                app.project.overlays.retain(|o| o.id != id);
+                app.focus = Focus::Project;
+                ui.close();
+            }
+        }
+        MenuTarget::Lyric(i) => {
+            if ui.button("이 가사부터 사진 맞추기").clicked() {
+                let r = app.project.sync_to_lyrics(i);
+                app.set_status(format!("{}번째 가사부터 장면 {}개를 맞췄습니다", i + 1, r.synced));
+                ui.close();
+            }
+            if ui.button(egui::RichText::new("이 가사 삭제").color(theme::DANGER)).clicked() {
+                if i < app.project.lyrics.len() {
+                    app.project.lyrics.remove(i);
+                }
+                app.focus = Focus::Project;
+                ui.close();
+            }
+        }
+        MenuTarget::Music => {
+            if ui.button("음악 설정 보기").clicked() {
+                app.focus = Focus::Music;
+                ui.close();
+            }
+            if ui.button("음악을 처음부터 다시").clicked() {
+                if let Some(a) = app.project.audio.as_mut() {
+                    (a.timeline_start_ms, a.source_start_ms, a.length_ms) = (0, 0, None);
+                }
+                ui.close();
+            }
+        }
+        MenuTarget::Empty(at) => {
+            if ui.add_enabled(can_paste, egui::Button::new("붙여넣기  Ctrl+V")).clicked() {
+                app.paste();
+                ui.close();
+            }
+            if ui.button("여기에 글자 넣기").clicked() {
+                app.seek(at);
+                app.add_text();
+                ui.close();
+            }
+            if ui.button("여기에 가사 한 줄 넣기").clicked() {
+                let k = app.project.insert_lyric(at, 2000, "새 가사");
+                app.focus = Focus::Lyric(k);
+                ui.close();
+            }
+            if ui.button("사진·음악 가져오기…").clicked() {
+                app.pick_files();
+                ui.close();
+            }
+        }
     }
 }

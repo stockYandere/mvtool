@@ -96,6 +96,12 @@ fn scene(app: &mut MvApp, ui: &mut egui::Ui) {
     if indices.len() > 1 {
         ui.label(egui::RichText::new("선택한 모든 장면에 적용됩니다").small().color(theme::MUTED));
     }
+    if ui.small_button("모든 장면을 이 길이로").clicked() {
+        for s in &mut app.project.scenes {
+            s.duration_ms = d.max(MIN_SCENE_MS);
+        }
+        app.set_status(format!("모든 장면을 {:.1}초로 맞췄습니다", d as f32 / 1000.0));
+    }
 
     section(ui, "한 화면에 넣을 사진 배치");
     let aspect = app.project.settings.width as f32 / app.project.settings.height as f32;
@@ -169,12 +175,17 @@ fn scene(app: &mut MvApp, ui: &mut egui::Ui) {
             ui.add(egui::Slider::new(&mut cell.zoom, 1.0..=4.0).text("확대").fixed_decimals(2));
             ui.add(egui::Slider::new(&mut cell.pan_x, -1.0..=1.0).text("좌우").show_value(false));
             ui.add(egui::Slider::new(&mut cell.pan_y, -1.0..=1.0).text("상하").show_value(false));
-            ui.horizontal(|ui| {
+            let mut replace = false;
+            ui.horizontal_wrapped(|ui| {
                 if ui.small_button("가운데로").clicked() {
                     cell.pan_x = 0.0;
                     cell.pan_y = 0.0;
                     cell.zoom = 1.0;
                 }
+                if ui.small_button("90° 돌리기").clicked() {
+                    cell.rotate = (cell.rotate + 1) % 4;
+                }
+                replace = ui.small_button("사진 바꾸기…").clicked();
                 if ui.small_button("칸 비우기").clicked() {
                     cell.media = None;
                 }
@@ -189,12 +200,35 @@ fn scene(app: &mut MvApp, ui: &mut egui::Ui) {
                 }
             });
             cell.motion = motion;
+            if motion == Motion::Custom {
+                ui.label(
+                    egui::RichText::new("재생 위치를 장면 앞쪽에 두면 시작 화면, 뒤쪽에 두면 끝 화면을 미리보기에서 끌기·휠로 맞춥니다.")
+                        .small()
+                        .color(theme::MUTED),
+                );
+            }
+            let custom = motion == Motion::Custom;
             if ui.small_button("모든 장면에 같은 움직임").clicked() {
                 for s in &mut app.project.scenes {
                     for c in &mut s.cells {
                         c.motion = motion;
                     }
                 }
+            }
+            let start = app.project.scene_start_ms(i);
+            let dur = app.project.scenes[i].duration_ms;
+            if custom {
+                ui.horizontal(|ui| {
+                    if ui.button("시작 화면 보기").clicked() {
+                        app.seek(start);
+                    }
+                    if ui.button("끝 화면 보기").clicked() {
+                        app.seek(start + dur.saturating_sub(1));
+                    }
+                });
+            }
+            if replace {
+                app.replace_photo(i, c);
             }
         }
         None => {
@@ -222,6 +256,51 @@ fn scene(app: &mut MvApp, ui: &mut egui::Ui) {
     if ui.small_button("모든 장면에 적용").clicked() {
         app.project.set_all_transitions(tr);
     }
+
+    section(ui, "필터 · 색 보정");
+    let own = app.project.scenes[i].look.is_some();
+    let mut look = app.project.scenes[i].look.unwrap_or(app.project.settings.look);
+    if look_editor(ui, &mut look) {
+        for &k in &indices {
+            app.project.scenes[k].look = Some(look);
+        }
+    }
+    ui.horizontal(|ui| {
+        if ui.small_button("모든 장면에 적용").clicked() {
+            app.project.settings.look = look;
+            for s in &mut app.project.scenes {
+                s.look = None;
+            }
+            app.set_status("모든 장면에 같은 필터를 적용했습니다");
+        }
+        if own && ui.small_button("프로젝트 기본으로").clicked() {
+            for &k in &indices {
+                app.project.scenes[k].look = None;
+            }
+        }
+    });
+}
+
+/// Filter grid plus adjustment sliders. Returns whether anything changed.
+fn look_editor(ui: &mut egui::Ui, look: &mut mv_core::Look) -> bool {
+    let before = *look;
+    ui.horizontal_wrapped(|ui| {
+        for f in mv_core::Filter::ALL {
+            ui.selectable_value(&mut look.filter, f, f.label());
+        }
+    });
+    if look.filter != mv_core::Filter::None {
+        ui.add(egui::Slider::new(&mut look.strength, 0.0..=1.0).text("필터 강도").show_value(false));
+    }
+    for (v, name) in
+        [(&mut look.brightness, "밝기"), (&mut look.contrast, "대비"), (&mut look.saturation, "채도"), (&mut look.warmth, "색온도")]
+    {
+        ui.add(egui::Slider::new(v, -1.0..=1.0).text(name).show_value(false));
+    }
+    if !look.is_neutral() && ui.small_button("원래대로").clicked() {
+        *look = mv_core::Look::default();
+    }
+    *look != before
 }
 
 fn color(ui: &mut egui::Ui, c: &mut Rgba, label: &str) {
@@ -258,6 +337,13 @@ fn project(app: &mut MvApp, ui: &mut egui::Ui) {
         }
     });
 
+    section(ui, "필터 · 색 보정 (모든 장면)");
+    let mut look = app.project.settings.look;
+    if look_editor(ui, &mut look) {
+        app.project.settings.look = look;
+    }
+    let s = &mut app.project.settings;
+
     section(ui, "장면 기본값");
     ui.horizontal(|ui| {
         ui.label("새 장면 길이");
@@ -271,6 +357,30 @@ fn project(app: &mut MvApp, ui: &mut egui::Ui) {
     section(ui, "자막");
     let st = &mut app.project.subtitle;
     ui.checkbox(&mut st.enabled, "자막 표시");
+    ui.horizontal_wrapped(|ui| {
+        use mv_core::Rgba as C;
+        let presets: [(&str, C, C, f32, Option<C>); 6] = [
+            ("기본", C(255, 255, 255, 255), C(0, 0, 0, 255), 0.14, None),
+            ("노란 자막", C(255, 221, 0, 255), C(0, 0, 0, 255), 0.14, None),
+            ("검은 상자", C(255, 255, 255, 255), C(0, 0, 0, 0), 0.0, Some(C(0, 0, 0, 170))),
+            ("흰 상자", C(20, 20, 20, 255), C(0, 0, 0, 0), 0.0, Some(C(255, 255, 255, 225))),
+            ("네온", C(150, 255, 245, 255), C(255, 0, 170, 255), 0.2, None),
+            ("얇은 테두리", C(255, 255, 255, 255), C(0, 0, 0, 255), 0.06, None),
+        ];
+        for (name, color, outline, width, boxed) in presets {
+            if ui.small_button(name).clicked() {
+                (st.color, st.outline, st.outline_width, st.box_color) = (color, outline, width, boxed);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("나타나기");
+        egui::ComboBox::from_id_salt("sub_anim").selected_text(st.anim.label()).show_ui(ui, |ui| {
+            for a in mv_core::TextAnim::ALL {
+                ui.selectable_value(&mut st.anim, a, a.label());
+            }
+        });
+    });
     ui.add(egui::Slider::new(&mut st.size, 0.025..=0.12).text("글자 크기").show_value(false));
     ui.add(egui::Slider::new(&mut st.bottom, 0.02..=0.5).text("아래 여백").show_value(false));
     ui.add(egui::Slider::new(&mut st.outline_width, 0.0..=0.3).text("테두리 두께").show_value(false));
@@ -356,9 +466,14 @@ fn music(app: &mut MvApp, ui: &mut egui::Ui) {
     section(ui, "소리");
     ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.5).text("볼륨"));
     ui.horizontal(|ui| {
+        ui.label("시작 페이드인");
+        seconds(ui, &mut a.fade_in_ms, 0, 10_000);
+    });
+    ui.horizontal(|ui| {
         ui.label("끝 페이드아웃");
         seconds(ui, &mut a.fade_out_ms, 0, 10_000);
     });
+    ui.label(egui::RichText::new("타임라인에서 음악 양끝을 끌면 앞뒤를 자를 수 있습니다").small().color(theme::MUTED));
 
     section(ui, "박자 (BPM)");
     let mut beat = app.project.beat.unwrap_or(mv_core::Beat { bpm: 120.0, offset_ms: 0 });
@@ -531,7 +646,19 @@ fn overlay(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
     }
     ui.label(egui::RichText::new("미리보기에서 끌어 옮기고, 휠로 크기 조절").small().color(theme::MUTED));
 
+    ui.add(egui::Slider::new(&mut o.rotation, -180.0..=180.0).text("회전").suffix("°"));
+
     section(ui, "움직임");
+    ui.horizontal(|ui| {
+        ui.label("나타나기");
+        egui::ComboBox::from_id_salt("ov_anim").selected_text(o.anim.label()).show_ui(ui, |ui| {
+            for a in mv_core::TextAnim::ALL {
+                if a != mv_core::TextAnim::Typewriter || is_text {
+                    ui.selectable_value(&mut o.anim, a, a.label());
+                }
+            }
+        });
+    });
     ui.checkbox(&mut o.bounce, "박자에 맞춰 통통 튀기");
     if o.bounce {
         ui.add(egui::Slider::new(&mut o.bounce_strength, 0.01..=0.3).text("세기").show_value(false));

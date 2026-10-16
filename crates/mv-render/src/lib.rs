@@ -3,14 +3,16 @@
 //! what you get.
 
 mod images;
+mod look;
 mod text;
 
 use mv_core::template::pixel_rects;
-use mv_core::{Fit, Motion, Project, Scene, TransitionKind};
+use mv_core::{Fit, Motion, Project, Scene, TextAnim, TransitionKind};
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
 
 pub use images::{FallbackDecoder, ImageCache, ImageSource, load_image, set_fallback_decoder, shrink, to_pixmap};
-pub use text::{TextRenderer, korean_system_fonts, load_font};
+pub use look::{ColorMatrix, apply_look};
+pub use text::{TextFx, TextRenderer, korean_system_fonts, load_font};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -31,10 +33,22 @@ pub struct Placement {
     pub x: f32,
     pub y: f32,
     pub scale: f32,
+    /// Displayed size (after rotation and scaling).
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Maps image pixels to output pixels for a placed (and possibly rotated) picture.
+pub fn cell_transform(pl: &Placement, rotate: u8, iw: f32, ih: f32) -> Transform {
+    Transform::from_translate(pl.x + pl.w / 2.0, pl.y + pl.h / 2.0)
+        .pre_rotate(90.0 * (rotate % 4) as f32)
+        .pre_scale(pl.scale, pl.scale)
+        .pre_translate(-iw / 2.0, -ih / 2.0)
 }
 
 /// Computes how a `iw`×`ih` picture is placed in a cell `rect` at motion progress `m` (0–1).
 pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv_core::Rect, iw: f32, ih: f32) -> Placement {
+    let (iw, ih) = if cell.rotate % 2 == 1 { (ih, iw) } else { (iw, ih) };
     let base = match cell.fit {
         Fit::Cover => (rect.w / iw).max(rect.h / ih),
         Fit::Contain => (rect.w / iw).min(rect.h / ih),
@@ -42,8 +56,15 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
     let m = m.clamp(0.0, 1.0);
     let amount = amount.clamp(0.0, 0.5);
     let (mut px, mut py) = (cell.pan_x.clamp(-1.0, 1.0), cell.pan_y.clamp(-1.0, 1.0));
+    let mut zoom = cell.zoom;
+    if motion == Motion::Custom {
+        let (a, b, t) = (cell.start_view, cell.end_view, ease(m));
+        zoom = a.zoom + (b.zoom - a.zoom) * t;
+        px = (a.pan_x + (b.pan_x - a.pan_x) * t).clamp(-1.0, 1.0);
+        py = (a.pan_y + (b.pan_y - a.pan_y) * t).clamp(-1.0, 1.0);
+    }
     let motion_zoom = match motion {
-        Motion::None | Motion::Auto => 1.0,
+        Motion::None | Motion::Auto | Motion::Custom => 1.0,
         Motion::ZoomIn => 1.0 + amount * m,
         Motion::ZoomOut => 1.0 + amount * (1.0 - m),
         Motion::PanLeft | Motion::PanRight | Motion::PanUp | Motion::PanDown => 1.0 + amount,
@@ -56,10 +77,10 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
         Motion::PanDown => py = -sweep,
         _ => {}
     }
-    let scale = base * cell.zoom.max(0.1) * motion_zoom;
+    let scale = base * zoom.max(0.1) * motion_zoom;
     let (dw, dh) = (iw * scale, ih * scale);
     let (ox, oy) = ((dw - rect.w).max(0.0), (dh - rect.h).max(0.0));
-    Placement { x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0, y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0, scale }
+    Placement { x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0, y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0, scale, w: dw, h: dh }
 }
 
 /// Hop and squash of a bouncing overlay at `t_ms`: `(lift, scale_x, scale_y)`, where
@@ -83,25 +104,55 @@ pub fn overlay_rect(o: &mv_core::Overlay, img_w: f32, img_h: f32, w: f32, h: f32
     mv_core::Rect::new(o.x * w - width / 2.0, o.y * h - height, width, height)
 }
 
-fn overlay_alpha(o: &mv_core::Overlay, t_ms: u64) -> f32 {
-    if o.fade_ms == 0 {
+fn fade(start: u64, end: u64, fade_ms: u64, t_ms: u64) -> f32 {
+    if fade_ms == 0 {
         return 1.0;
     }
-    let fade = o.fade_ms as f32;
-    (t_ms.saturating_sub(o.start_ms) as f32 / fade).min(o.end_ms.saturating_sub(t_ms) as f32 / fade).clamp(0.0, 1.0)
+    let f = fade_ms as f32;
+    (t_ms.saturating_sub(start) as f32 / f).min(end.saturating_sub(t_ms) as f32 / f).clamp(0.0, 1.0)
+}
+
+/// How something with an entrance animation looks at `t_ms`: `(alpha, effect)`.
+/// `chars` is the text length, used by the typewriter.
+pub fn animate(anim: TextAnim, start: u64, end: u64, fade_ms: u64, chars: usize, t_ms: u64) -> (f32, TextFx) {
+    let since = t_ms.saturating_sub(start) as f32;
+    let span = end.saturating_sub(start) as f32;
+    let intro = (span * 0.3).clamp(1.0, 350.0);
+    let p = (since / intro).clamp(0.0, 1.0);
+    let out = fade(start, end, fade_ms.min(250), t_ms);
+    let fx = TextFx::default();
+    match anim {
+        TextAnim::None => (1.0, fx),
+        TextAnim::Fade => (fade(start, end, fade_ms, t_ms), fx),
+        TextAnim::Pop => {
+            // Ease-out with a little overshoot.
+            let c = 1.7;
+            let q = p - 1.0;
+            let scale = 0.4 + 0.6 * (1.0 + (c + 1.0) * q * q * q + c * q * q);
+            ((p * 3.0).min(1.0) * out, TextFx { scale, ..fx })
+        }
+        TextAnim::Rise => (ease(p) * out, TextFx { dy: (1.0 - ease(p)) * 0.06, ..fx }),
+        TextAnim::Typewriter => {
+            let total = (chars as f32 * 70.0).min(span * 0.6).max(1.0);
+            (out, TextFx { reveal: (since / total).clamp(0.0, 1.0), ..fx })
+        }
+    }
 }
 
 fn draw_overlay(project: &Project, o: &mv_core::Overlay, img: &Pixmap, t_ms: u64, target: &mut Pixmap) {
     let (w, h) = (target.width() as f32, target.height() as f32);
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let r = overlay_rect(o, iw, ih, w, h);
-    let alpha = overlay_alpha(o, t_ms);
+    let anim = if o.anim == TextAnim::Typewriter { TextAnim::Fade } else { o.anim };
+    let (alpha, fx) = animate(anim, o.start_ms, o.end_ms, o.fade_ms, 0, t_ms);
     let (lift, sx, sy) = if o.bounce { bounce(project, t_ms, o.bounce_strength) } else { (0.0, 1.0, 1.0) };
-    let scale = r.h / ih;
+    let scale = r.h / ih * fx.scale;
     // Local space: image pixels with the feet (bottom centre) at the origin.
     let flip = if o.flip { -1.0 } else { 1.0 };
-    let transform =
-        Transform::from_translate(o.x * w, o.y * h - lift * r.h).pre_scale(sx * scale * flip, sy * scale).pre_translate(-iw / 2.0, -ih);
+    let transform = Transform::from_translate(o.x * w, o.y * h - lift * r.h + fx.dy * h)
+        .pre_rotate_at(o.rotation, 0.0, -r.h / 2.0)
+        .pre_scale(sx * scale * flip, sy * scale)
+        .pre_translate(-iw / 2.0, -ih);
     let pattern = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, alpha, Transform::identity());
     let paint = Paint { shader: pattern, anti_alias: true, ..Paint::default() };
     if let Some(local) = Rect::from_xywh(0.0, 0.0, iw, ih) {
@@ -200,9 +251,12 @@ impl Renderer {
         }
 
         if project.subtitle.enabled {
-            let text: Vec<&str> = project.lyrics_at(t_ms).map(|l| l.text.as_str()).collect();
-            if !text.is_empty() {
-                self.text.draw_subtitle(target, &text.join("\n"), &project.subtitle, 1.0);
+            let active: Vec<&mv_core::Lyric> = project.lyrics_at(t_ms).collect();
+            if let Some(first) = active.first() {
+                let text = active.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+                let st = &project.subtitle;
+                let (alpha, fx) = animate(st.anim, first.start_ms, first.end_ms, 200, text.chars().count(), t_ms);
+                self.text.draw_subtitle(target, &text, st, alpha, fx);
             }
         }
     }
@@ -216,7 +270,9 @@ impl Renderer {
         let (w, h) = (target.width() as f32, target.height() as f32);
         let style = Self::text_style(project, o);
         let lift = if o.bounce { bounce(project, t_ms, o.bounce_strength).0 * style.size * h * 2.0 } else { 0.0 };
-        self.text.draw_block(target, text, &style, o.x * w, o.y * h - lift, overlay_alpha(o, t_ms));
+        let (alpha, mut fx) = animate(o.anim, o.start_ms, o.end_ms, o.fade_ms, text.chars().count(), t_ms);
+        fx.rotation = o.rotation;
+        self.text.draw_block(target, text, &style, o.x * w, o.y * h - lift, alpha, fx);
     }
 
     /// Where an overlay sits in a `w`×`h` frame (ignoring bounce). `None` for a picture
@@ -260,14 +316,35 @@ impl Renderer {
         if alpha <= 0.0 {
             return;
         }
-        if alpha < 1.0 {
-            // Fade the whole scene as one layer so its background doesn't darken what's below.
+        let look = scene.look.unwrap_or(project.settings.look);
+        if alpha < 1.0 || !look.is_neutral() {
+            // Draw as one layer: fades don't darken what's below, and the look
+            // colours only this scene (also during transitions).
             let mut layer = Pixmap::new(target.width(), target.height()).expect("same size");
-            self.draw_scene(project, images, scene, scene_index, local_ms, &mut layer, 1.0, dx, dy, quality);
+            self.draw_scene_raw(project, images, scene, scene_index, local_ms, &mut layer, dx, dy, quality);
+            if !look.is_neutral() {
+                apply_look(&mut layer, &look);
+            }
             let paint = PixmapPaint { opacity: alpha, ..PixmapPaint::default() };
             target.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
-            return;
+        } else {
+            self.draw_scene_raw(project, images, scene, scene_index, local_ms, target, dx, dy, quality);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_scene_raw(
+        &self,
+        project: &Project,
+        images: &dyn ImageSource,
+        scene: &Scene,
+        scene_index: usize,
+        local_ms: u64,
+        target: &mut Pixmap,
+        dx: f32,
+        dy: f32,
+        quality: Quality,
+    ) {
         let (w, h) = (target.width() as f32, target.height() as f32);
         let bg = project.settings.background;
         if let Some(r) = Rect::from_xywh(dx, dy, w, h) {
@@ -284,7 +361,7 @@ impl Renderer {
                 Quality::High if pl.scale > 1.0 => FilterQuality::Bicubic,
                 _ => FilterQuality::Bilinear,
             };
-            let transform = Transform::from_row(pl.scale, 0.0, 0.0, pl.scale, pl.x + dx, pl.y + dy);
+            let transform = cell_transform(&pl, cell.rotate, img.width() as f32, img.height() as f32).post_translate(dx, dy);
             let pattern = Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, 1.0, transform);
             let paint = Paint { shader: pattern, anti_alias: false, ..Paint::default() };
             // Only the part of the picture inside the cell is drawn.
@@ -338,6 +415,55 @@ mod tests {
         let contain = Cell { fit: Fit::Contain, ..Cell::default() };
         let pl = place(&contain, Motion::None, 0.0, 0.0, rect, 100.0, 100.0);
         assert_eq!((pl.x, pl.scale), (35.0, 0.9));
+    }
+
+    #[test]
+    fn keyframes_and_quarter_turns() {
+        let rect = mv_core::Rect::new(0.0, 0.0, 100.0, 100.0);
+        let cell = Cell {
+            start_view: mv_core::View { zoom: 1.0, pan_x: 0.0, pan_y: 0.0 },
+            end_view: mv_core::View { zoom: 2.0, pan_x: 1.0, pan_y: 0.0 },
+            ..Cell::default()
+        };
+        assert_eq!(place(&cell, Motion::Custom, 0.0, 0.0, rect, 100.0, 100.0).scale, 1.0);
+        let end = place(&cell, Motion::Custom, 0.0, 1.0, rect, 100.0, 100.0);
+        assert_eq!((end.scale, end.x), (2.0, -100.0));
+
+        // A tall picture turned a quarter fills a wide cell like a wide picture would.
+        let turned = Cell { rotate: 1, fit: Fit::Contain, ..Cell::default() };
+        let pl = place(&turned, Motion::None, 0.0, 0.0, mv_core::Rect::new(0.0, 0.0, 200.0, 100.0), 50.0, 100.0);
+        assert_eq!((pl.w, pl.h), (200.0, 100.0));
+        let t = cell_transform(&pl, 1, 50.0, 100.0);
+        let mut corner = tiny_skia::Point::from_xy(0.0, 0.0);
+        t.map_point(&mut corner);
+        assert!((corner.x - 200.0).abs() < 1e-3 && corner.y.abs() < 1e-3, "{corner:?}");
+    }
+
+    #[test]
+    fn entrance_animations() {
+        let (a, fx) = animate(TextAnim::Typewriter, 1000, 5000, 0, 10, 1350);
+        assert!(a > 0.9 && (fx.reveal - 0.5).abs() < 1e-3);
+        let (a0, fx0) = animate(TextAnim::Pop, 1000, 5000, 0, 0, 1000);
+        assert!(a0 == 0.0 && fx0.scale < 0.5);
+        let (a1, fx1) = animate(TextAnim::Pop, 1000, 5000, 0, 0, 2000);
+        assert!(a1 == 1.0 && (fx1.scale - 1.0).abs() < 1e-3);
+        assert_eq!(animate(TextAnim::None, 1000, 5000, 300, 0, 1000).0, 1.0);
+    }
+
+    #[test]
+    fn scene_looks_colour_only_their_scene() {
+        let mut p = Project::new(40, 20);
+        p.settings.motion_amount = 0.0;
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        p.insert_images(0, &[a, a], Template::Single);
+        p.scenes[0].look = Some(mv_core::Look { filter: mv_core::Filter::Mono, ..Default::default() });
+        let cache = ImageCache::new(100);
+        cache.insert(a, solid(4, 2, (220, 30, 30)));
+        let r = Renderer::new();
+        let (r0, g0, _) = px(&r.frame(&p, &cache, 100, 40, 20, Quality::High), 20, 10);
+        assert_eq!(r0, g0);
+        let (r1, g1, _) = px(&r.frame(&p, &cache, 3900, 40, 20, Quality::High), 20, 10);
+        assert!(r1 > g1 + 100);
     }
 
     #[test]

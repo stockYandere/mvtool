@@ -127,6 +127,49 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
                 if resp.dragged() {
                     resp.dnd_set_drag_payload(DragMedia(app.bin_selection.clone()));
                 }
+                // Hover "+" (or double-click): put it right after the scene at the playhead.
+                if resp.hovered() || resp.double_clicked() {
+                    let plus = Rect::from_min_size(rect.left_bottom() + Vec2::new(4.0, -26.0), Vec2::splat(22.0));
+                    let over_plus = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| plus.contains(p));
+                    let p = ui.painter();
+                    p.circle_filled(plus.center(), 11.0, if over_plus { theme::ACCENT } else { Color32::from_black_alpha(190) });
+                    p.text(
+                        plus.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "+",
+                        egui::FontId::proportional(16.0),
+                        if over_plus { Color32::BLACK } else { Color32::WHITE },
+                    );
+                    if (resp.clicked() && over_plus) || resp.double_clicked() {
+                        let ids = if selected && app.bin_selection.len() > 1 { app.bin_selection.clone() } else { vec![*id] };
+                        app.insert_at_playhead(&ids);
+                    }
+                }
+                let ids_for_menu = if selected { app.bin_selection.clone() } else { vec![*id] };
+                resp.context_menu(|ui| {
+                    let n = ids_for_menu.len();
+                    if ui.button(format!("재생 위치 뒤에 넣기 ({n})")).clicked() {
+                        app.insert_at_playhead(&ids_for_menu);
+                        ui.close();
+                    }
+                    if ui.button(format!("타임라인 끝에 넣기 ({n})")).clicked() {
+                        let at = app.project.scenes.len();
+                        app.project.insert_images(at, &ids_for_menu, Template::Single);
+                        ui.close();
+                    }
+                    if ui.button("요소로 올리기 (캐릭터·스티커)").clicked() {
+                        app.add_overlays(&ids_for_menu, app.playhead);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(egui::RichText::new("미디어에서 빼기").color(theme::DANGER)).clicked() {
+                        for id in &ids_for_menu {
+                            app.project.remove_media(*id);
+                        }
+                        app.bin_selection.clear();
+                        ui.close();
+                    }
+                });
                 resp.on_hover_text(name);
             }
         });

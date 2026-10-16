@@ -15,11 +15,20 @@ pub struct PreviewState {
     key: Option<(u64, u64, [u32; 2])>,
     pan: Option<PanDrag>,
     overlay_drag: Option<(u32, Pos2, f32, f32)>,
+    menu: Option<PreviewMenu>,
+}
+
+#[derive(Clone, Copy)]
+enum PreviewMenu {
+    Cell(usize, usize),
+    Overlay(u32),
 }
 
 struct PanDrag {
     scene: usize,
     cell: usize,
+    /// Editing a keyframe of a custom motion: `Some(true)` = start, `Some(false)` = end.
+    key: Option<bool>,
     start: Pos2,
     pan: (f32, f32),
     overflow: (f32, f32),
@@ -40,9 +49,10 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
     let cap: f32 = if app.playback.is_playing() { 960.0 } else { 1600.0 };
     let max_w = cap.min(frame.width() * ppp).max(16.0);
     let size = [max_w as u32, ((max_w * ph / pw) as u32).max(16)];
-    let key = (app.playhead, app.revision, size);
+    let t = app.view_ms();
+    let key = (t, app.revision, size);
     if app.preview.key != Some(key) {
-        let pix = app.preview.renderer.frame(&app.project, app.assets.images.as_ref(), app.playhead, size[0], size[1], Quality::Fast);
+        let pix = app.preview.renderer.frame(&app.project, app.assets.images.as_ref(), t, size[0], size[1], Quality::Fast);
         let img = egui::ColorImage::from_rgba_premultiplied([size[0] as usize, size[1] as usize], pix.data());
         match &mut app.preview.texture {
             Some(t) => t.set(img, egui::TextureOptions::LINEAR),
@@ -76,7 +86,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
     }
 
     // Cells of the scene under the playhead.
-    let current = app.project.scene_at(app.playhead).map(|(i, _)| i);
+    let current = app.project.scene_at(t).map(|(i, _)| i);
     let cells: Vec<Rect> = current
         .map(|i| {
             let s = &app.project.scenes[i];
@@ -87,7 +97,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         })
         .unwrap_or_default();
     let hit = |pos: Pos2| cells.iter().position(|r| r.contains(pos));
-    let editing = current.is_some() && current == app.primary() && app.focus == Focus::Scenes;
+    let editing = current.is_some() && current == app.primary() && app.focus == Focus::Scenes && !app.fullscreen;
 
     let pointer = resp.hover_pos();
     if let Some(i) = current {
@@ -138,7 +148,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         .overlays
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.start_ms <= app.playhead && app.playhead < o.end_ms)
+        .filter(|(_, o)| o.start_ms <= t && t < o.end_ms)
         .filter_map(|(k, o)| {
             let r = app.preview.renderer.overlay_bounds(&app.project, app.assets.images.as_ref(), o, pw, ph)?;
             Some((k, Rect::from_min_size(frame.min + Vec2::new(r.x, r.y) * scale, Vec2::new(r.w, r.h) * scale)))
@@ -177,7 +187,21 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         {
             let d = pos - start;
             o.x = (x + d.x / frame.width()).clamp(0.0, 1.0);
-            o.y = (y + d.y / frame.height()).clamp(0.1, 1.3);
+            o.y = (y + d.y / frame.height()).clamp(0.05, 1.3);
+            // Snap to the centre line (and the bottom edge for pictures), with a guide.
+            let guide = Stroke::new(1.0, Color32::from_rgb(255, 80, 200));
+            if (o.x - 0.5).abs() < 0.012 && !ui.input(|i| i.modifiers.alt) {
+                o.x = 0.5;
+                painter.line_segment([Pos2::new(frame.center().x, frame.top()), Pos2::new(frame.center().x, frame.bottom())], guide);
+            }
+            let ys: &[f32] = if o.text.is_some() { &[0.5] } else { &[1.0, 0.5] };
+            for &target in ys {
+                if (o.y - target).abs() < 0.012 && !ui.input(|i| i.modifiers.alt) {
+                    o.y = target;
+                    let gy = frame.top() + target * frame.height();
+                    painter.line_segment([Pos2::new(frame.left(), gy), Pos2::new(frame.right(), gy)], guide);
+                }
+            }
         }
         if !resp.dragged() {
             app.preview.overlay_drag = None;
@@ -205,30 +229,50 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
             app.cell = ci;
             let r = cells[ci];
             let rect = mv_core::Rect::new(r.min.x, r.min.y, r.width(), r.height());
-            let pl = mv_render::place(cell, mv_core::Motion::None, 0.0, 0.0, rect, img.0, img.1);
-            let overflow = ((img.0 * pl.scale - r.width()).max(0.0), (img.1 * pl.scale - r.height()).max(0.0));
-            app.preview.pan = Some(PanDrag { scene: i, cell: ci, start: pos, pan: (cell.pan_x, cell.pan_y), overflow });
+            let key = keyframe(app, i, t, ci);
+            let mut framing = cell.clone();
+            if let Some(start) = key {
+                let v = if start { cell.start_view } else { cell.end_view };
+                (framing.zoom, framing.pan_x, framing.pan_y) = (v.zoom, v.pan_x, v.pan_y);
+            }
+            let pl = mv_render::place(&framing, mv_core::Motion::None, 0.0, 0.0, rect, img.0, img.1);
+            let overflow = ((pl.w - r.width()).max(0.0), (pl.h - r.height()).max(0.0));
+            let pan = (framing.pan_x, framing.pan_y);
+            app.preview.pan = Some(PanDrag { scene: i, cell: ci, key, start: pos, pan, overflow });
         }
         let scroll = ui.input(|inp| inp.smooth_scroll_delta.y);
         if scroll != 0.0
             && resp.hovered()
             && let Some(ci) = hit(pos)
-            && let Some(cell) = app.project.scenes[i].cells.get_mut(ci)
-            && cell.media.is_some()
         {
-            cell.zoom = (cell.zoom * (1.0 + scroll / 400.0)).clamp(1.0, 4.0);
-            app.cell = ci;
+            let key = keyframe(app, i, t, ci);
+            if let Some(cell) = app.project.scenes[i].cells.get_mut(ci)
+                && cell.media.is_some()
+            {
+                let zoom = match key {
+                    Some(true) => &mut cell.start_view.zoom,
+                    Some(false) => &mut cell.end_view.zoom,
+                    None => &mut cell.zoom,
+                };
+                *zoom = (*zoom * (1.0 + scroll / 400.0)).clamp(1.0, 4.0);
+                app.cell = ci;
+            }
         }
     }
     if let Some(d) = &app.preview.pan {
         if let (Some(pos), true) = (resp.interact_pointer_pos(), resp.dragged()) {
             let delta = pos - d.start;
             if let Some(cell) = app.project.scenes.get_mut(d.scene).and_then(|s| s.cells.get_mut(d.cell)) {
+                let (px, py) = match d.key {
+                    Some(true) => (&mut cell.start_view.pan_x, &mut cell.start_view.pan_y),
+                    Some(false) => (&mut cell.end_view.pan_x, &mut cell.end_view.pan_y),
+                    None => (&mut cell.pan_x, &mut cell.pan_y),
+                };
                 if d.overflow.0 > 0.5 {
-                    cell.pan_x = (d.pan.0 - delta.x * 2.0 / d.overflow.0).clamp(-1.0, 1.0);
+                    *px = (d.pan.0 - delta.x * 2.0 / d.overflow.0).clamp(-1.0, 1.0);
                 }
                 if d.overflow.1 > 0.5 {
-                    cell.pan_y = (d.pan.1 - delta.y * 2.0 / d.overflow.1).clamp(-1.0, 1.0);
+                    *py = (d.pan.1 - delta.y * 2.0 / d.overflow.1).clamp(-1.0, 1.0);
                 }
             }
         }
@@ -237,7 +281,95 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         }
     }
 
+    // Right-click menu on a cell or an overlay.
+    if resp.secondary_clicked()
+        && let Some(pos) = pointer
+    {
+        app.preview.menu = match (pointer.and_then(overlay_under), current, hit(pos)) {
+            (Some(k), _, _) => {
+                let id = app.project.overlays[k].id;
+                app.focus = Focus::Overlay(id);
+                Some(PreviewMenu::Overlay(id))
+            }
+            (None, Some(i), Some(ci)) => {
+                app.selected = vec![app.project.scenes[i].id];
+                app.focus = Focus::Scenes;
+                app.cell = ci;
+                Some(PreviewMenu::Cell(i, ci))
+            }
+            _ => None,
+        };
+    }
+    resp.context_menu(|ui| preview_menu(app, ui));
+
     transport(app, ui, Rect::from_min_max(Pos2::new(full.min.x, full.max.y - TRANSPORT_H), full.max));
+}
+
+/// For a cell with a custom (keyframed) motion: which keyframe the preview at `t`
+/// shows — the start in the first half of the scene, the end in the second.
+fn keyframe(app: &MvApp, scene: usize, t: u64, cell: usize) -> Option<bool> {
+    let c = app.project.scenes[scene].cells.get(cell)?;
+    if c.motion != mv_core::Motion::Custom {
+        return None;
+    }
+    let local = t.saturating_sub(app.project.scene_start_ms(scene));
+    Some(local * 2 < app.project.scenes[scene].duration_ms)
+}
+
+fn preview_menu(app: &mut MvApp, ui: &mut egui::Ui) {
+    match app.preview.menu {
+        Some(PreviewMenu::Cell(i, ci)) if i < app.project.scenes.len() => {
+            if ui.button("사진 바꾸기…").clicked() {
+                app.replace_photo(i, ci);
+                ui.close();
+            }
+            let Some(cell) = app.project.scenes[i].cells.get_mut(ci) else {
+                ui.close();
+                return;
+            };
+            if ui.button("90° 돌리기").clicked() {
+                cell.rotate = (cell.rotate + 1) % 4;
+                ui.close();
+            }
+            let fit_label = if cell.fit == mv_core::Fit::Cover { "전체 보이기로" } else { "꽉 채우기로" };
+            if ui.button(fit_label).clicked() {
+                cell.fit = if cell.fit == mv_core::Fit::Cover { mv_core::Fit::Contain } else { mv_core::Fit::Cover };
+                ui.close();
+            }
+            if ui.button("위치·확대 초기화").clicked() {
+                (cell.zoom, cell.pan_x, cell.pan_y) = (1.0, 0.0, 0.0);
+                ui.close();
+            }
+            if ui.button(egui::RichText::new("칸 비우기").color(theme::DANGER)).clicked() {
+                cell.media = None;
+                ui.close();
+            }
+        }
+        Some(PreviewMenu::Overlay(id)) => {
+            if ui.button("복사  Ctrl+C").clicked() {
+                app.copy();
+                ui.close();
+            }
+            if let Some(o) = app.project.overlays.iter_mut().find(|o| o.id == id) {
+                if ui.button("가운데로").clicked() {
+                    o.x = 0.5;
+                    ui.close();
+                }
+                if o.text.is_none() && ui.button("좌우 뒤집기").clicked() {
+                    o.flip = !o.flip;
+                    ui.close();
+                }
+            }
+            if ui.button(egui::RichText::new("삭제").color(theme::DANGER)).clicked() {
+                app.project.overlays.retain(|o| o.id != id);
+                app.focus = Focus::Project;
+                ui.close();
+            }
+        }
+        _ => {
+            ui.close();
+        }
+    }
 }
 
 fn transport(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect) {
@@ -253,6 +385,23 @@ fn transport(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect) {
             ui.label(egui::RichText::new(format_time(app.playhead)).monospace().color(theme::ACCENT));
             ui.label(egui::RichText::new(format!("/ {}", format_time(app.project.total_ms()))).monospace().color(theme::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let full = if app.fullscreen { "전체화면 끝내기" } else { "⛶" };
+                if ui.button(full).on_hover_text("전체화면 미리보기 (F)").clicked() {
+                    let on = !app.fullscreen;
+                    app.set_fullscreen(ui.ctx(), on);
+                }
+                let s = &mut app.project.settings;
+                let current = mv_core::ASPECT_PRESETS
+                    .iter()
+                    .find(|(_, w, h)| *w == s.width && *h == s.height)
+                    .map_or(format!("{}×{}", s.width, s.height), |(n, _, _)| n.to_string());
+                egui::ComboBox::from_id_salt("ratio").selected_text(current).width(90.0).show_ui(ui, |ui| {
+                    for &(name, w, h) in mv_core::ASPECT_PRESETS {
+                        if ui.selectable_label(s.width == w && s.height == h, name).clicked() {
+                            (s.width, s.height) = (w, h);
+                        }
+                    }
+                });
                 ui.checkbox(&mut app.project.subtitle.enabled, "자막 표시");
                 if ui.button("화면 저장").on_hover_text("지금 화면을 출력 크기 PNG로 저장 (썸네일용)").clicked() {
                     save_frame(app);
