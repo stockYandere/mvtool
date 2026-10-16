@@ -291,6 +291,10 @@ pub struct Overlay {
     /// Hop height as a fraction of the overlay height.
     pub bounce_strength: f32,
     pub fade_ms: u64,
+    /// Text instead of a picture (a title or credit); `size` is then the font
+    /// size and `y` the baseline, both as fractions of the frame height.
+    pub text: Option<String>,
+    pub color: Rgba,
 }
 
 impl Default for Overlay {
@@ -307,6 +311,8 @@ impl Default for Overlay {
             bounce: true,
             bounce_strength: 0.08,
             fade_ms: 200,
+            text: None,
+            color: Rgba::WHITE,
         }
     }
 }

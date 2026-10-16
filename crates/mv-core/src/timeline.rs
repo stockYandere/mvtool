@@ -49,7 +49,7 @@ impl Project {
             }
             start = end;
         }
-        out.extend(self.overlays.iter().filter(|o| o.start_ms <= t1 && t0 < o.end_ms).map(|o| o.media));
+        out.extend(self.overlays.iter().filter(|o| o.text.is_none() && o.start_ms <= t1 && t0 < o.end_ms).map(|o| o.media));
         out
     }
 

@@ -75,6 +75,7 @@ pub struct MvApp {
     pub fonts: FontList,
     recent: Vec<PathBuf>,
     export_quality: mv_export::ExportQuality,
+    export_srt: bool,
     export: Option<ExportJob>,
     status: (String, Instant),
     actions: Vec<Action>,
@@ -123,6 +124,7 @@ impl MvApp {
             fonts: Default::default(),
             recent: load_recent(),
             export_quality: mv_export::ExportQuality::Standard,
+            export_srt: false,
             export: None,
             status: (String::new(), Instant::now()),
             actions: Vec::new(),
@@ -238,6 +240,19 @@ impl MvApp {
             self.seek(at_ms + 300);
             self.set_status(format!("요소 {}개를 올렸습니다 · 미리보기에서 끌어 옮기고, 휠로 크기 조절", ids.len()));
         }
+    }
+
+    /// Adds a text title at the playhead, lasting until the end of that scene.
+    pub fn add_text(&mut self) {
+        let at = self.playhead;
+        let until = match self.project.scene_at(at) {
+            Some((i, _)) if at < self.project.total_ms() => self.project.scene_start_ms(i) + self.project.scenes[i].duration_ms,
+            _ => at + 4000,
+        };
+        let id = self.project.add_text_overlay("제목을 입력하세요", at, until.saturating_sub(at).max(2000));
+        self.focus = Focus::Overlay(id);
+        self.seek(at + 400);
+        self.set_status("글자를 올렸습니다 · 오른쪽에서 내용을 바꾸고, 미리보기에서 끌어 옮기세요");
     }
 
     /// Points missing media at files with the same name found under `dir`.
@@ -589,6 +604,19 @@ impl MvApp {
         if pressed(ctx, Modifiers::NONE, Key::Home) {
             self.seek(0);
         }
+        // Up/down: previous/next scene boundary.
+        let mut bounds: Vec<u64> = (0..=self.project.scenes.len()).map(|i| self.project.scene_start_ms(i)).collect();
+        bounds.dedup();
+        if pressed(ctx, Modifiers::NONE, Key::ArrowUp)
+            && let Some(t) = bounds.iter().rev().find(|t| **t + 50 < self.playhead)
+        {
+            self.seek(*t);
+        }
+        if pressed(ctx, Modifiers::NONE, Key::ArrowDown)
+            && let Some(t) = bounds.iter().find(|t| **t > self.playhead + 50)
+        {
+            self.seek(*t);
+        }
         let step = 1000 / self.project.settings.fps.max(1) as u64;
         if pressed(ctx, Modifiers::NONE, Key::ArrowLeft) {
             self.seek(self.playhead.saturating_sub(step));
@@ -717,6 +745,9 @@ impl MvApp {
                             ui.selectable_value(&mut self.export_quality, q, q.label());
                         }
                     });
+                    if !self.project.lyrics.is_empty() {
+                        ui.checkbox(&mut self.export_srt, "가사 SRT 파일도 함께 저장 (유튜브 자막용)");
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary("저장할 위치 고르기")).clicked() {
@@ -847,8 +878,17 @@ impl eframe::App for MvApp {
         if let Some(job) = &mut self.export
             && let Some(result) = job.show(&ctx)
         {
+            let srt_path = job.output().with_extension("srt");
             let msg = match result {
-                Ok(text) => ("내보내기 완료".to_string(), text),
+                Ok(mut text) => {
+                    if self.export_srt && !self.project.lyrics.is_empty() {
+                        match std::fs::write(&srt_path, srt::write_srt(&self.project.lyrics)) {
+                            Ok(()) => text += &format!("\n가사: {}", srt_path.display()),
+                            Err(e) => text += &format!("\n가사 저장 실패: {e}"),
+                        }
+                    }
+                    ("내보내기 완료".to_string(), text)
+                }
                 Err(text) => ("내보내기 실패".to_string(), text),
             };
             self.export = None;

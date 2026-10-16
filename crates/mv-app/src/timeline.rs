@@ -176,6 +176,9 @@ fn toolbar(app: &mut MvApp, ui: &mut egui::Ui) {
         if ui.add_enabled(!app.selected.is_empty(), egui::Button::new("삭제")).on_hover_text("Delete").clicked() {
             app.delete_selected();
         }
+        if ui.button("글자 넣기").on_hover_text("재생 위치에 제목·문구를 올립니다").clicked() {
+            app.add_text();
+        }
         ui.separator();
         ui.label(egui::RichText::new("길이 맞추기").color(theme::MUTED));
         let lyrics = !app.project.lyrics.is_empty();
@@ -655,8 +658,11 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
             tp.image(tex.id(), tr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             x = tr.right() + 4.0;
         }
-        let name = app.project.media(o.media).map_or("", |m| m.name.as_str());
-        let label = if o.bounce { format!("{name} ♪") } else { name.to_string() };
+        let name = match &o.text {
+            Some(t) => format!("T  {}", t.replace('\n', " ")),
+            None => app.project.media(o.media).map_or(String::new(), |m| m.name.clone()),
+        };
+        let label = if o.bounce { format!("{name} ♪") } else { name };
         tp.text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
         if app.focus == Focus::Overlay(o.id) {
             painter.rect_stroke(r, 4.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);

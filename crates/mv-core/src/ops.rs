@@ -41,7 +41,7 @@ impl Project {
         if self.audio.as_ref().is_some_and(|a| a.media == id) {
             self.audio = None;
         }
-        self.overlays.retain(|o| o.media != id);
+        self.overlays.retain(|o| o.text.is_some() || o.media != id);
     }
 
     /// Places a picture over the scenes from `start_ms` for `duration_ms`.
@@ -51,6 +51,23 @@ impl Project {
         let n = self.overlays.iter().filter(|o| o.start_ms < start_ms + duration_ms && start_ms < o.end_ms).count();
         let x = [0.5, 0.25, 0.75, 0.35, 0.65][n % 5];
         self.overlays.push(Overlay { id, media, start_ms, end_ms: start_ms + duration_ms.max(MIN_SCENE_MS), x, ..Overlay::default() });
+        id
+    }
+
+    /// Adds a text title over the scenes from `start_ms`.
+    pub fn add_text_overlay(&mut self, text: &str, start_ms: u64, duration_ms: u64) -> u32 {
+        let id = self.alloc_id();
+        self.overlays.push(Overlay {
+            id,
+            start_ms,
+            end_ms: start_ms + duration_ms.max(MIN_SCENE_MS),
+            y: 0.55,
+            size: 0.1,
+            bounce: false,
+            fade_ms: 300,
+            text: Some(text.to_string()),
+            ..Overlay::default()
+        });
         id
     }
 

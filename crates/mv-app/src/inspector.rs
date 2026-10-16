@@ -468,18 +468,26 @@ fn lyric(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
 }
 
 fn overlay(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
-    if header(ui, "요소", true) {
+    let is_text = app.project.overlays[i].text.is_some();
+    if header(ui, if is_text { "글자" } else { "요소" }, true) {
         app.focus = Focus::Project;
         return;
     }
-    let media = app.project.overlays[i].media;
-    let name = app.project.media(media).map_or(String::new(), |m| m.name.clone());
-    ui.horizontal(|ui| {
-        if let Some((tex, aspect)) = app.assets.thumb(media) {
-            ui.image((tex.id(), Vec2::new(48.0 * aspect.min(2.0), 48.0)));
-        }
-        ui.label(egui::RichText::new(name).color(theme::MUTED));
-    });
+    if let Some(text) = app.project.overlays[i].text.as_mut() {
+        ui.add(egui::TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY));
+        let o = &mut app.project.overlays[i];
+        color(ui, &mut o.color, "글자 색");
+        ui.label(egui::RichText::new("글꼴과 테두리는 프로젝트의 자막 설정을 따릅니다").small().color(theme::MUTED));
+    } else {
+        let media = app.project.overlays[i].media;
+        let name = app.project.media(media).map_or(String::new(), |m| m.name.clone());
+        ui.horizontal(|ui| {
+            if let Some((tex, aspect)) = app.assets.thumb(media) {
+                ui.image((tex.id(), Vec2::new(48.0 * aspect.min(2.0), 48.0)));
+            }
+            ui.label(egui::RichText::new(name).color(theme::MUTED));
+        });
+    }
 
     section(ui, "시간");
     let total = app.project.total_ms();
@@ -511,10 +519,16 @@ fn overlay(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
     (o.start_ms, o.end_ms) = (start, end.max(start + MIN_SCENE_MS));
 
     section(ui, "위치 · 크기");
-    ui.add(egui::Slider::new(&mut o.size, 0.05..=1.5).text("크기").show_value(false));
-    ui.add(egui::Slider::new(&mut o.x, 0.0..=1.0).text("좌우").show_value(false));
-    ui.add(egui::Slider::new(&mut o.y, 0.1..=1.3).text("발 위치").show_value(false));
-    ui.checkbox(&mut o.flip, "좌우 뒤집기");
+    if is_text {
+        ui.add(egui::Slider::new(&mut o.size, 0.02..=0.3).text("글자 크기").show_value(false));
+        ui.add(egui::Slider::new(&mut o.x, 0.0..=1.0).text("좌우").show_value(false));
+        ui.add(egui::Slider::new(&mut o.y, 0.05..=1.0).text("위아래").show_value(false));
+    } else {
+        ui.add(egui::Slider::new(&mut o.size, 0.05..=1.5).text("크기").show_value(false));
+        ui.add(egui::Slider::new(&mut o.x, 0.0..=1.0).text("좌우").show_value(false));
+        ui.add(egui::Slider::new(&mut o.y, 0.1..=1.3).text("발 위치").show_value(false));
+        ui.checkbox(&mut o.flip, "좌우 뒤집기");
+    }
     ui.label(egui::RichText::new("미리보기에서 끌어 옮기고, 휠로 크기 조절").small().color(theme::MUTED));
 
     section(ui, "움직임");

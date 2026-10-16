@@ -17,6 +17,10 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
+    pub fn output(&self) -> &std::path::Path {
+        &self.output
+    }
+
     pub fn start(project: Project, output: PathBuf, ffmpeg: PathBuf, quality: mv_export::ExportQuality) -> Self {
         let progress = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));

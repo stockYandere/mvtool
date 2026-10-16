@@ -140,8 +140,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         .enumerate()
         .filter(|(_, o)| o.start_ms <= app.playhead && app.playhead < o.end_ms)
         .filter_map(|(k, o)| {
-            let (iw, ih) = app.assets.images.as_ref().image_dims(o.media)?;
-            let r = mv_render::overlay_rect(o, iw, ih, pw, ph);
+            let r = app.preview.renderer.overlay_bounds(&app.project, app.assets.images.as_ref(), o, pw, ph)?;
             Some((k, Rect::from_min_size(frame.min + Vec2::new(r.x, r.y) * scale, Vec2::new(r.w, r.h) * scale)))
         })
         .collect();
@@ -168,7 +167,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         }
         let scroll = ui.input(|inp| inp.smooth_scroll_delta.y);
         if scroll != 0.0 && resp.hovered() {
-            o.size = (o.size * (1.0 + scroll / 400.0)).clamp(0.05, 1.5);
+            o.size = (o.size * (1.0 + scroll / 400.0)).clamp(0.02, 1.5);
             app.focus = Focus::Overlay(o.id);
         }
     }
@@ -255,6 +254,9 @@ fn transport(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect) {
             ui.label(egui::RichText::new(format!("/ {}", format_time(app.project.total_ms()))).monospace().color(theme::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.checkbox(&mut app.project.subtitle.enabled, "자막 표시");
+                if ui.button("화면 저장").on_hover_text("지금 화면을 출력 크기 PNG로 저장 (썸네일용)").clicked() {
+                    save_frame(app);
+                }
             });
         });
     });
@@ -268,5 +270,20 @@ impl ImageDims for mv_render::ImageCache {
     fn image_dims(&self, id: mv_core::MediaId) -> Option<(f32, f32)> {
         use mv_render::ImageSource;
         self.image(id).map(|p| (p.width() as f32, p.height() as f32))
+    }
+}
+
+/// Saves the frame under the playhead as a full-size PNG.
+fn save_frame(app: &mut MvApp) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("PNG", &["png"])
+        .set_file_name(format!("화면 {}.png", format_time(app.playhead).replace(':', "-")))
+        .save_file()
+    else {
+        return;
+    };
+    match mv_export::save_frame_png(&app.project, app.playhead, &path) {
+        Ok(()) => app.set_status(format!("화면을 저장했습니다: {}", path.display())),
+        Err(e) => app.set_status(format!("화면 저장 실패: {e}")),
     }
 }

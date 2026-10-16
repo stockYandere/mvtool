@@ -83,13 +83,19 @@ pub fn overlay_rect(o: &mv_core::Overlay, img_w: f32, img_h: f32, w: f32, h: f32
     mv_core::Rect::new(o.x * w - width / 2.0, o.y * h - height, width, height)
 }
 
+fn overlay_alpha(o: &mv_core::Overlay, t_ms: u64) -> f32 {
+    if o.fade_ms == 0 {
+        return 1.0;
+    }
+    let fade = o.fade_ms as f32;
+    (t_ms.saturating_sub(o.start_ms) as f32 / fade).min(o.end_ms.saturating_sub(t_ms) as f32 / fade).clamp(0.0, 1.0)
+}
+
 fn draw_overlay(project: &Project, o: &mv_core::Overlay, img: &Pixmap, t_ms: u64, target: &mut Pixmap) {
     let (w, h) = (target.width() as f32, target.height() as f32);
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let r = overlay_rect(o, iw, ih, w, h);
-    let fade = o.fade_ms.max(1) as f32;
-    let alpha = ((t_ms - o.start_ms) as f32 / fade).min((o.end_ms - t_ms) as f32 / fade).clamp(0.0, 1.0);
-    let alpha = if o.fade_ms == 0 { 1.0 } else { alpha };
+    let alpha = overlay_alpha(o, t_ms);
     let (lift, sx, sy) = if o.bounce { bounce(project, t_ms, o.bounce_strength) } else { (0.0, 1.0, 1.0) };
     let scale = r.h / ih;
     // Local space: image pixels with the feet (bottom centre) at the origin.
@@ -186,7 +192,9 @@ impl Renderer {
         }
 
         for o in project.overlays.iter().filter(|o| o.start_ms <= t_ms && t_ms < o.end_ms) {
-            if let Some(img) = images.image(o.media) {
+            if let Some(text) = &o.text {
+                self.draw_text_overlay(project, o, text, t_ms, target);
+            } else if let Some(img) = images.image(o.media) {
                 draw_overlay(project, o, &img, t_ms, target);
             }
         }
@@ -195,6 +203,42 @@ impl Renderer {
             let text: Vec<&str> = project.lyrics_at(t_ms).map(|l| l.text.as_str()).collect();
             if !text.is_empty() {
                 self.text.draw_subtitle(target, &text.join("\n"), &project.subtitle, 1.0);
+            }
+        }
+    }
+
+    /// The style a text overlay is drawn with: the subtitle look, its own size and colour.
+    fn text_style(project: &Project, o: &mv_core::Overlay) -> mv_core::SubtitleStyle {
+        mv_core::SubtitleStyle { size: o.size.clamp(0.01, 0.5), color: o.color, box_color: None, ..project.subtitle.clone() }
+    }
+
+    fn draw_text_overlay(&self, project: &Project, o: &mv_core::Overlay, text: &str, t_ms: u64, target: &mut Pixmap) {
+        let (w, h) = (target.width() as f32, target.height() as f32);
+        let style = Self::text_style(project, o);
+        let lift = if o.bounce { bounce(project, t_ms, o.bounce_strength).0 * style.size * h * 2.0 } else { 0.0 };
+        self.text.draw_block(target, text, &style, o.x * w, o.y * h - lift, overlay_alpha(o, t_ms));
+    }
+
+    /// Where an overlay sits in a `w`×`h` frame (ignoring bounce). `None` for a picture
+    /// overlay whose picture isn't loaded.
+    pub fn overlay_bounds(
+        &self,
+        project: &Project,
+        images: &dyn ImageSource,
+        o: &mv_core::Overlay,
+        w: f32,
+        h: f32,
+    ) -> Option<mv_core::Rect> {
+        match &o.text {
+            Some(text) => {
+                let style = Self::text_style(project, o);
+                let (bw, bh) = self.text.block_size(text, &style, w, h);
+                let pad = style.size * h * 0.2;
+                Some(mv_core::Rect::new(o.x * w - bw / 2.0 - pad, o.y * h - bh - pad, bw + pad * 2.0, bh + pad * 2.0))
+            }
+            None => {
+                let img = images.image(o.media)?;
+                Some(overlay_rect(o, img.width() as f32, img.height() as f32, w, h))
             }
         }
     }
@@ -366,6 +410,22 @@ mod tests {
         let f = Renderer::new().frame(&p, &cache, 0, 100, 100, Quality::High);
         assert_eq!(px(&f, 1, 1), (0, 0, 0));
         assert_eq!(px(&f, 50, 50), (255, 0, 0));
+    }
+
+    #[test]
+    fn text_overlays_draw_where_their_bounds_say() {
+        let mut p = Project::new(400, 200);
+        p.subtitle.enabled = false;
+        let id = p.add_text_overlay("제목", 0, 2000);
+        let i = p.overlay_index(id).unwrap();
+        p.overlays[i].fade_ms = 0;
+        let r = Renderer::new();
+        let cache = ImageCache::new(10);
+        let b = r.overlay_bounds(&p, &cache, &p.overlays[i], 400.0, 200.0).unwrap();
+        let f = r.frame(&p, &cache, 500, 400, 200, Quality::High);
+        let lit: Vec<(u32, u32)> = (0..400).flat_map(|x| (0..200).map(move |y| (x, y))).filter(|&(x, y)| px(&f, x, y).0 > 200).collect();
+        assert!(!lit.is_empty());
+        assert!(lit.iter().all(|&(x, y)| b.contains(x as f32, y as f32)), "text outside {b:?}");
     }
 
     #[test]

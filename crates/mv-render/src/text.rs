@@ -207,6 +207,24 @@ impl TextRenderer {
     /// Draws subtitle text centred near the bottom of the frame.
     pub fn draw_subtitle(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, alpha: f32) {
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
+        self.draw_block(pixmap, text, style, w / 2.0, h * (1.0 - style.bottom), alpha);
+    }
+
+    /// Size of a wrapped text block as `(width, height)` in pixels of a `w`×`h` frame,
+    /// measured from the top of the first line to the last baseline.
+    pub fn block_size(&self, text: &str, style: &SubtitleStyle, w: f32, h: f32) -> (f32, f32) {
+        let size = (style.size * h).max(4.0);
+        let scale = PxScale::from(size);
+        let font = &self.font(style);
+        let lines = self.wrap(font, scale, text, w * 0.9);
+        let widest = lines.iter().map(|l| self.width(font, scale, l)).fold(0.0, f32::max);
+        let height = if lines.is_empty() { 0.0 } else { (lines.len() - 1) as f32 * size * 1.3 + size * 0.95 };
+        (widest, height)
+    }
+
+    /// Draws wrapped text centred on `cx`, with the last line's baseline at `baseline_y`.
+    pub fn draw_block(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, cx: f32, baseline_y: f32, alpha: f32) {
+        let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
         let size = (style.size * h).max(4.0);
         let scale = PxScale::from(size);
         let font = &self.font(style);
@@ -215,7 +233,7 @@ impl TextRenderer {
             return;
         }
         let line_h = size * 1.3;
-        let last_baseline = h * (1.0 - style.bottom);
+        let last_baseline = baseline_y;
         let stroke_w = style.outline_width * size * 2.0;
 
         if let Some(bg) = style.box_color {
@@ -223,14 +241,14 @@ impl TextRenderer {
             let pad = size * 0.35;
             let top = last_baseline - (lines.len() - 1) as f32 * line_h - size * 0.95 - pad;
             let bottom = last_baseline + size * 0.3 + pad;
-            if let Some(r) = Rect::from_ltrb((w - widest) / 2.0 - pad, top, (w + widest) / 2.0 + pad, bottom) {
+            if let Some(r) = Rect::from_ltrb(cx - widest / 2.0 - pad, top, cx + widest / 2.0 + pad, bottom) {
                 pixmap.fill_rect(r, &paint(bg, alpha), Transform::identity(), None);
             }
         }
 
         for (i, line) in lines.iter().enumerate() {
             let baseline = last_baseline - (lines.len() - 1 - i) as f32 * line_h;
-            let x = (w - self.width(font, scale, line)) / 2.0;
+            let x = cx - self.width(font, scale, line) / 2.0;
             let Some(path) = self.line_path(font, scale, line, x, baseline) else { continue };
             if stroke_w > 0.0 && style.outline.3 > 0 {
                 let stroke = Stroke { width: stroke_w, line_join: LineJoin::Round, ..Stroke::default() };
