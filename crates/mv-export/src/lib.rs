@@ -160,11 +160,19 @@ pub fn export(
     let fps = project.settings.fps.max(1) as u64;
     let frames = (total_ms * fps).div_ceil(1000);
 
-    let images = ImageCache::new(ImageCache::side_for_output(width, height));
-    let failed = images.preload(project);
-    if !failed.is_empty() {
-        return Err(ExportError::Images(failed.join("\n")));
+    // Pictures are decoded only around the frames being rendered, so memory
+    // stays small however many photos the project has. Fail early on missing files.
+    let missing: Vec<String> = project
+        .media_between(0, u64::MAX)
+        .iter()
+        .filter_map(|id| project.media(*id))
+        .filter(|m| !Path::new(&m.path).exists())
+        .map(|m| m.path.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(ExportError::Images(missing.join("\n")));
     }
+    let images = ImageCache::new(ImageCache::side_for_output(width, height));
     let renderer = Renderer::new();
     let encoder = pick_encoder(&ffmpeg, options.quality, width, height);
 
@@ -192,6 +200,13 @@ pub fn export(
             break;
         }
         let end = (frame + batch).min(frames);
+        let need = project.media_between(frame * 1000 / fps, end * 1000 / fps);
+        images.retain(&need);
+        let failed = images.load(project, &need);
+        if !failed.is_empty() {
+            result = Err(ExportError::Images(failed.join("\n")));
+            break;
+        }
         let rendered: Vec<Pixmap> = (frame..end)
             .into_par_iter()
             .map(|f| {
@@ -230,7 +245,7 @@ pub fn export(
 pub fn save_frame_png(project: &Project, t_ms: u64, path: &Path) -> Result<(), ExportError> {
     let (w, h) = (project.settings.width, project.settings.height);
     let images = ImageCache::new(ImageCache::side_for_output(w, h));
-    let failed = images.preload(project);
+    let failed = images.load(project, &project.media_between(t_ms, t_ms));
     if !failed.is_empty() {
         return Err(ExportError::Images(failed.join("\n")));
     }

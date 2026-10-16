@@ -13,9 +13,11 @@ use mv_render::ImageCache;
 /// Longest side of pictures kept for the preview.
 const PREVIEW_SIDE: u32 = 1600;
 const THUMB_SIDE: u32 = 240;
+/// Preview-size pictures kept in memory at most (about 10 MB each).
+const PREVIEW_KEEP: usize = 24;
 
 enum Loaded {
-    Image { id: MediaId, thumb: egui::ColorImage, aspect: f32, pixmap: tiny_skia::Pixmap },
+    Image { id: MediaId, thumb: Option<(egui::ColorImage, f32)>, pixmap: tiny_skia::Pixmap },
     Audio { id: MediaId, data: AudioData },
     Failed { id: MediaId, error: String },
 }
@@ -27,6 +29,8 @@ pub struct Assets {
     pub peaks: HashMap<MediaId, Vec<f32>>,
     pub failed: HashMap<MediaId, String>,
     pending: HashSet<MediaId>,
+    /// Pictures being decoded at preview size.
+    preview_pending: HashSet<MediaId>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     pub ffmpeg: Option<PathBuf>,
@@ -51,6 +55,7 @@ impl Assets {
             peaks: HashMap::new(),
             failed: HashMap::new(),
             pending: HashSet::new(),
+            preview_pending: HashSet::new(),
             tx,
             rx,
             ffmpeg: mv_media::find_ffmpeg().ok(),
@@ -69,7 +74,31 @@ impl Assets {
     }
 
     pub fn is_loading(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.preview_pending.is_empty()
+    }
+
+    /// Makes sure the pictures around the playhead are decoded at preview size
+    /// and lets go of others, so memory stays bounded with hundreds of photos.
+    pub fn keep_preview(&mut self, ctx: &egui::Context, project: &Project, needed: &HashSet<MediaId>) {
+        for m in project.media.iter().filter(|m| m.kind == MediaKind::Image && needed.contains(&m.id)) {
+            let busy = self.pending.contains(&m.id) || self.preview_pending.contains(&m.id);
+            if busy || self.failed.contains_key(&m.id) || self.images.contains(m.id) || !self.thumbs.contains_key(&m.id) {
+                continue;
+            }
+            self.preview_pending.insert(m.id);
+            let (tx, ctx, id, path) = (self.tx.clone(), ctx.clone(), m.id, PathBuf::from(&m.path));
+            rayon::spawn(move || {
+                let msg = match mv_render::load_image(&path, PREVIEW_SIDE) {
+                    Ok(pixmap) => Loaded::Image { id, thumb: None, pixmap },
+                    Err(error) => Loaded::Failed { id, error },
+                };
+                tx.send(msg).ok();
+                ctx.request_repaint();
+            });
+        }
+        if self.images.len() > PREVIEW_KEEP {
+            self.images.retain(needed);
+        }
     }
 
     /// Starts loading anything new in the project and collects finished work.
@@ -85,7 +114,7 @@ impl Assets {
                     let msg = match mv_render::load_image(&path, PREVIEW_SIDE) {
                         Ok(pixmap) => {
                             let thumb = thumbnail(&pixmap);
-                            Loaded::Image { id, aspect: pixmap.width() as f32 / pixmap.height() as f32, thumb, pixmap }
+                            Loaded::Image { id, thumb: Some((thumb, pixmap.width() as f32 / pixmap.height() as f32)), pixmap }
                         }
                         Err(error) => Loaded::Failed { id, error },
                     };
@@ -110,10 +139,13 @@ impl Assets {
         while let Ok(msg) = self.rx.try_recv() {
             update.changed = true;
             match msg {
-                Loaded::Image { id, thumb, aspect, pixmap } => {
+                Loaded::Image { id, thumb, pixmap } => {
                     self.pending.remove(&id);
-                    let tex = ctx.load_texture(format!("thumb{id}"), thumb, egui::TextureOptions::LINEAR);
-                    self.thumbs.insert(id, (tex, aspect));
+                    self.preview_pending.remove(&id);
+                    if let Some((thumb, aspect)) = thumb {
+                        let tex = ctx.load_texture(format!("thumb{id}"), thumb, egui::TextureOptions::LINEAR);
+                        self.thumbs.insert(id, (tex, aspect));
+                    }
                     self.images.insert(id, Arc::new(pixmap));
                 }
                 Loaded::Audio { id, data } => {
@@ -124,6 +156,7 @@ impl Assets {
                 }
                 Loaded::Failed { id, error } => {
                     self.pending.remove(&id);
+                    self.preview_pending.remove(&id);
                     update.errors.push(error.clone());
                     self.failed.insert(id, error);
                 }

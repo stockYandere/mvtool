@@ -1,6 +1,6 @@
 //! Decoding pictures into premultiplied pixmaps, downscaled once to the size we need.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -99,18 +99,24 @@ impl ImageCache {
         self.map.read().unwrap().contains_key(&id)
     }
 
-    /// Decodes every picture used by the project, in parallel. Returns the failures.
-    pub fn preload(&self, project: &Project) -> Vec<String> {
-        let used: Vec<_> = project
-            .media
-            .iter()
-            .filter(|m| m.kind == MediaKind::Image && !self.contains(m.id))
-            .filter(|m| {
-                project.scenes.iter().any(|s| s.cells.iter().any(|c| c.media == Some(m.id)))
-                    || project.overlays.iter().any(|o| o.media == m.id)
-            })
-            .collect();
-        used.par_iter()
+    pub fn len(&self) -> usize {
+        self.map.read().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Forgets every picture not in `keep`, to bound memory.
+    pub fn retain(&self, keep: &HashSet<MediaId>) {
+        self.map.write().unwrap().retain(|id, _| keep.contains(id));
+    }
+
+    /// Decodes the given pictures that aren't cached yet, in parallel. Returns the failures.
+    pub fn load(&self, project: &Project, ids: &HashSet<MediaId>) -> Vec<String> {
+        let todo: Vec<_> =
+            project.media.iter().filter(|m| m.kind == MediaKind::Image && ids.contains(&m.id) && !self.contains(m.id)).collect();
+        todo.par_iter()
             .filter_map(|m| match load_image(Path::new(&m.path), self.max_side) {
                 Ok(p) => {
                     self.insert(m.id, Arc::new(p));
@@ -119,6 +125,11 @@ impl ImageCache {
                 Err(e) => Some(e),
             })
             .collect()
+    }
+
+    /// Decodes every picture used by the project. Returns the failures.
+    pub fn preload(&self, project: &Project) -> Vec<String> {
+        self.load(project, &project.media_between(0, u64::MAX))
     }
 }
 

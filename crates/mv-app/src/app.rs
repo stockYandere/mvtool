@@ -797,6 +797,8 @@ impl eframe::App for MvApp {
             self.set_status(format!("열 수 없는 파일: {}", loaded.errors.join(" / ")));
         }
         self.run_actions();
+        let around = self.project.media_between(self.playhead.saturating_sub(3000), self.playhead + 8000);
+        self.assets.keep_preview(&ctx, &self.project, &around);
         if let Some(pos) = self.playback.position() {
             self.playhead = pos;
             // Play to the end of the video, or of the music while timing lyrics.

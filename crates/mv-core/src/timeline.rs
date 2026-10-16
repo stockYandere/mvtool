@@ -34,6 +34,25 @@ impl Project {
         Some((a, self.media(a.media)?))
     }
 
+    /// Pictures needed to draw any frame between `t0` and `t1`: scenes in that
+    /// range (and the one before, for transitions) and overlays showing then.
+    pub fn media_between(&self, t0: u64, t1: u64) -> std::collections::HashSet<crate::MediaId> {
+        let mut out = std::collections::HashSet::new();
+        let mut start = 0;
+        for (i, s) in self.scenes.iter().enumerate() {
+            let end = start + s.duration_ms;
+            if start <= t1 && t0 < end {
+                let first = i.saturating_sub(1);
+                for scene in &self.scenes[first..=i] {
+                    out.extend(scene.cells.iter().filter_map(|c| c.media));
+                }
+            }
+            start = end;
+        }
+        out.extend(self.overlays.iter().filter(|o| o.start_ms <= t1 && t0 < o.end_ms).map(|o| o.media));
+        out
+    }
+
     /// Timeline range `(start, end)` the music covers, if known.
     pub fn audio_range(&self) -> Option<(u64, u64)> {
         let (a, m) = self.audio_track()?;
@@ -50,6 +69,22 @@ mod tests {
 
     fn scene(id: u32, ms: u64) -> Scene {
         Scene { id, duration_ms: ms, template: Template::Single, ratio: 0.5, cells: vec![], transition: Transition::default() }
+    }
+
+    #[test]
+    fn media_needed_for_a_time_window() {
+        let mut p = Project::default();
+        let ids: Vec<_> = (0..4).map(|i| p.add_media(&i.to_string(), &format!("/{i}"), MediaKind::Image, None)).collect();
+        p.insert_images(0, &ids[..3], Template::Single);
+        p.add_overlay(ids[3], 7000, 1000);
+        let need = |a, b| {
+            let mut v: Vec<_> = p.media_between(a, b).into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(need(0, 100), vec![ids[0]]);
+        assert_eq!(need(3500, 3600), vec![ids[0], ids[1]]);
+        assert_eq!(need(7500, 7600), vec![ids[1], ids[2], ids[3]]);
     }
 
     #[test]
