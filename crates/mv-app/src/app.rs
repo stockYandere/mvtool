@@ -1120,7 +1120,7 @@ impl eframe::App for MvApp {
         self.frame(ui, frame);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if !self.dirty
             && let Some(a) = autosave_path()
         {
