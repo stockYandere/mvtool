@@ -28,6 +28,9 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    # Creating a GitHub release on version tags needs write access.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -59,3 +62,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: MVTool-windows.zip
+          generate_release_notes: true
