@@ -13,6 +13,7 @@ mod theme;
 mod timeline;
 
 fn main() -> eframe::Result {
+    mv_render::set_fallback_decoder(mv_media::decode_image_with_ffmpeg);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("MV Tool")

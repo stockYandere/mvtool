@@ -296,7 +296,10 @@ impl MvApp {
         let files = rfd::FileDialog::new()
             .add_filter(
                 "사진·음악·가사",
-                &["png", "jpg", "jpeg", "webp", "gif", "bmp", "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "srt", "vtt"],
+                &[
+                    "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff", "mp3", "wav", "flac", "m4a", "aac",
+                    "ogg", "opus", "srt", "vtt",
+                ],
             )
             .pick_files();
         if let Some(files) = files {
@@ -811,6 +814,9 @@ impl eframe::App for MvApp {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
+            if matches!(self.dialog, Some(Dialog::NewProject)) {
+                self.dialog = None;
+            }
             self.import_paths(dropped);
         }
         crate::lyrics_tool::keys(self, &ctx);

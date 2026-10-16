@@ -9,7 +9,7 @@ use mv_core::template::pixel_rects;
 use mv_core::{Fit, Motion, Project, Scene, TransitionKind};
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
 
-pub use images::{ImageCache, ImageSource, load_image, shrink, to_pixmap};
+pub use images::{FallbackDecoder, ImageCache, ImageSource, load_image, set_fallback_decoder, shrink, to_pixmap};
 pub use text::{TextRenderer, korean_system_fonts, load_font};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

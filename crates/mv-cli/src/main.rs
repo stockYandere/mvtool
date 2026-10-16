@@ -295,6 +295,7 @@ fn run_export(p: &Project, output: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    mv_render::set_fallback_decoder(mv_media::decode_image_with_ffmpeg);
     match Cli::parse().command {
         Cmd::Quick(args) => quick(args),
         Cmd::Render { project, output } => run_export(&mv_core::io::load(&project)?, &output),

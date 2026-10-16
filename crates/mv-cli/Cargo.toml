@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 mv-core.workspace = true
 mv-media.workspace = true
+mv-render.workspace = true
 mv-export.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }

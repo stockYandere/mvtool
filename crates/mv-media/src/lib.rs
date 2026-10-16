@@ -109,7 +109,23 @@ pub fn is_audio_file(path: &Path) -> bool {
 }
 
 pub fn is_image_file(path: &Path) -> bool {
-    has_ext(path, &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+    has_ext(path, &["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"])
+}
+
+/// Converts a picture to PNG bytes with ffmpeg, for formats the built-in decoders
+/// don't read (iPhone HEIC, AVIF, TIFF). Returns `None` if ffmpeg can't either.
+pub fn decode_image_with_ffmpeg(path: &Path) -> Option<Vec<u8>> {
+    static FFMPEG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let ffmpeg = FFMPEG.get_or_init(|| find_ffmpeg().ok()).as_ref()?;
+    let out = command(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
 }
 
 pub fn is_lyrics_file(path: &Path) -> bool {
@@ -138,6 +154,23 @@ pub fn decode_text(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ffmpeg_converts_pictures_it_can_read() {
+        let Ok(ffmpeg) = super::find_ffmpeg() else { return };
+        let path = std::env::temp_dir().join(format!("mvmedia-{}.tiff", std::process::id()));
+        let ok = super::command(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=8x4", "-frames:v", "1"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        let png = super::decode_image_with_ffmpeg(&path).expect("png bytes");
+        assert_eq!(&png[1..4], b"PNG");
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn decodes_korean_encodings() {
         let text = "1\n00:00:01,000 --> 00:00:02,000\n안녕 똠방각하\n";

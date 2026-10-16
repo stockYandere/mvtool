@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use mv_core::{MediaId, MediaKind, Project};
@@ -14,9 +14,31 @@ pub trait ImageSource: Sync {
     fn image(&self, id: MediaId) -> Option<Arc<Pixmap>>;
 }
 
+/// Turns a file the built-in decoders can't read (HEIC, AVIF, TIFF…) into
+/// encoded image bytes they can, e.g. by asking ffmpeg for a PNG.
+pub type FallbackDecoder = fn(&Path) -> Option<Vec<u8>>;
+
+static FALLBACK: OnceLock<FallbackDecoder> = OnceLock::new();
+
+/// Registers the decoder used when a picture can't be opened directly.
+pub fn set_fallback_decoder(f: FallbackDecoder) {
+    FALLBACK.set(f).ok();
+}
+
 /// Decodes a picture, applies its EXIF rotation and shrinks it so the longer side
 /// is at most `max_side` pixels.
 pub fn load_image(path: &Path, max_side: u32) -> Result<Pixmap, String> {
+    match decode(path) {
+        Ok(img) => Ok(to_pixmap(shrink(img, max_side))),
+        Err(e) => {
+            let bytes = FALLBACK.get().and_then(|f| f(path)).ok_or(e)?;
+            let img = image::load_from_memory(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(to_pixmap(shrink(img, max_side)))
+        }
+    }
+}
+
+fn decode(path: &Path) -> Result<DynamicImage, String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut decoder =
         ImageReader::open(path).map_err(|e| err(&e))?.with_guessed_format().map_err(|e| err(&e))?.into_decoder().map_err(|e| err(&e))?;
@@ -25,7 +47,7 @@ pub fn load_image(path: &Path, max_side: u32) -> Result<Pixmap, String> {
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
-    Ok(to_pixmap(shrink(img, max_side)))
+    Ok(img)
 }
 
 pub fn shrink(img: DynamicImage, max_side: u32) -> DynamicImage {
@@ -103,5 +125,26 @@ impl ImageCache {
 impl ImageSource for ImageCache {
     fn image(&self, id: MediaId) -> Option<Arc<Pixmap>> {
         self.map.read().unwrap().get(&id).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_bytes(_: &Path) -> Option<Vec<u8>> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 255, 0, 255])).write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some(out.into_inner())
+    }
+
+    #[test]
+    fn unreadable_pictures_go_through_the_fallback() {
+        let path = std::env::temp_dir().join(format!("mvrender-fallback-{}.heic", std::process::id()));
+        std::fs::write(&path, b"not an image the image crate knows").unwrap();
+        set_fallback_decoder(png_bytes);
+        let p = load_image(&path, 100).unwrap();
+        assert_eq!((p.width(), p.height()), (4, 2));
+        std::fs::remove_file(path).ok();
     }
 }

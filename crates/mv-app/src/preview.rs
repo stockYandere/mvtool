@@ -36,7 +36,9 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
 
     // Re-render only when time, project, loaded pictures or size changed.
     let ppp = ui.ctx().pixels_per_point();
-    let max_w = 1280.0_f32.min(frame.width() * ppp).max(16.0);
+    // Smaller while playing so playback stays smooth; full detail when paused.
+    let cap: f32 = if app.playback.is_playing() { 960.0 } else { 1600.0 };
+    let max_w = cap.min(frame.width() * ppp).max(16.0);
     let size = [max_w as u32, ((max_w * ph / pw) as u32).max(16)];
     let key = (app.playhead, app.revision, size);
     if app.preview.key != Some(key) {

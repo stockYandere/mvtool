@@ -2082,6 +2082,7 @@ dependencies = [
  "mv-core",
  "mv-export",
  "mv-media",
+ "mv-render",
 ]
 
 [[package]]
