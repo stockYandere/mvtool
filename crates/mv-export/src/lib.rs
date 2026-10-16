@@ -42,8 +42,31 @@ pub struct Encoder {
     args: Vec<String>,
 }
 
-/// Picks the best H.264 encoder this ffmpeg build offers.
-pub fn pick_encoder(ffmpeg: &Path) -> Encoder {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportQuality {
+    /// Smaller files for sharing.
+    Small,
+    #[default]
+    Standard,
+    /// Larger files, closest to the source pictures.
+    High,
+}
+
+impl ExportQuality {
+    pub const ALL: [ExportQuality; 3] = [ExportQuality::Small, ExportQuality::Standard, ExportQuality::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportQuality::Small => "작은 파일",
+            ExportQuality::Standard => "표준",
+            ExportQuality::High => "고화질",
+        }
+    }
+}
+
+/// Picks the best H.264 encoder this ffmpeg build offers, tuned for `quality`
+/// at a `width`×`height` output.
+pub fn pick_encoder(ffmpeg: &Path, quality: ExportQuality, width: u32, height: u32) -> Encoder {
     let list = command(ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stderr(Stdio::null())
@@ -52,13 +75,20 @@ pub fn pick_encoder(ffmpeg: &Path) -> Encoder {
         .unwrap_or_default();
     let has = |name: &str| list.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+    let (crf, cq, mbps_1080) = match quality {
+        ExportQuality::Small => (26, 28, 4.0),
+        ExportQuality::Standard => (20, 22, 10.0),
+        ExportQuality::High => (16, 18, 20.0),
+    };
+    let rate = format!("{:.1}M", mbps_1080 * (width * height) as f32 / (1920.0 * 1080.0));
+    let (crf, cq) = (crf.to_string(), cq.to_string());
     let options: [(&'static str, Vec<String>); 6] = [
-        ("libx264", s(&["-preset", "medium", "-crf", "18"])),
-        ("h264_mf", s(&["-b:v", "12M"])),
-        ("h264_nvenc", s(&["-preset", "p5", "-cq", "20"])),
-        ("h264_qsv", s(&["-global_quality", "22"])),
-        ("h264_amf", s(&["-quality", "quality", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22"])),
-        ("libopenh264", s(&["-b:v", "12M"])),
+        ("libx264", s(&["-preset", "medium", "-crf", &crf])),
+        ("h264_mf", s(&["-b:v", &rate])),
+        ("h264_nvenc", s(&["-preset", "p5", "-cq", &cq])),
+        ("h264_qsv", s(&["-global_quality", &cq])),
+        ("h264_amf", s(&["-quality", "quality", "-rc", "cqp", "-qp_i", &cq, "-qp_p", &cq])),
+        ("libopenh264", s(&["-b:v", &rate])),
     ];
     for (name, args) in options {
         if has(name) {
@@ -105,6 +135,7 @@ fn ffmpeg_args(project: &Project, width: u32, height: u32, encoder: &Encoder, ou
 pub struct ExportOptions {
     pub output: PathBuf,
     pub ffmpeg: Option<PathBuf>,
+    pub quality: ExportQuality,
 }
 
 /// Renders and encodes the whole project. `progress` is called regularly; set
@@ -135,7 +166,7 @@ pub fn export(
         return Err(ExportError::Images(failed.join("\n")));
     }
     let renderer = Renderer::new();
-    let encoder = pick_encoder(&ffmpeg);
+    let encoder = pick_encoder(&ffmpeg, options.quality, width, height);
 
     let mut child = command(&ffmpeg)
         .args(ffmpeg_args(project, width, height, &encoder, &options.output))

@@ -11,7 +11,7 @@ mod timeline;
 
 pub use history::History;
 pub use model::*;
-pub use ops::SyncReport;
+pub use ops::{SyncReport, lyric_lines, lyrics_from_taps};
 pub use template::{Rect, Template};
 
 #[derive(Debug, thiserror::Error)]

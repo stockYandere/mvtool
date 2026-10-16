@@ -83,7 +83,10 @@ impl ImageCache {
             .media
             .iter()
             .filter(|m| m.kind == MediaKind::Image && !self.contains(m.id))
-            .filter(|m| project.scenes.iter().any(|s| s.cells.iter().any(|c| c.media == Some(m.id))))
+            .filter(|m| {
+                project.scenes.iter().any(|s| s.cells.iter().any(|c| c.media == Some(m.id)))
+                    || project.overlays.iter().any(|o| o.media == m.id)
+            })
             .collect();
         used.par_iter()
             .filter_map(|m| match load_image(Path::new(&m.path), self.max_side) {

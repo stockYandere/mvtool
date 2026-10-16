@@ -1,5 +1,5 @@
 //! Bottom panel: quick timing actions and the magnetic timeline
-//! (scenes, lyrics, music) with drag to reorder, resize and seek.
+//! (scenes, overlays, lyrics, music) with drag to reorder, resize and seek.
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use mv_core::{MIN_SCENE_MS, Template, srt::format_time};
@@ -13,6 +13,7 @@ const LABEL_W: f32 = 56.0;
 const RULER_H: f32 = 22.0;
 const SCENE_H: f32 = 64.0;
 const LYRIC_H: f32 = 28.0;
+const LANE_H: f32 = 24.0;
 const MUSIC_H: f32 = 40.0;
 const ROW_GAP: f32 = 4.0;
 const EDGE: f32 = 7.0;
@@ -36,42 +37,103 @@ enum Drag {
     Resize { index: usize },
     Move { from: usize, to: usize },
     Music { start: u64, grab: u64 },
+    Lyric { index: usize, edge: Edge, orig: (u64, u64), grab: u64 },
+    Overlay { id: u32, edge: Edge, orig: (u64, u64), grab: u64 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Start,
+    End,
+    Body,
+}
+
+/// New `(start, end)` after dragging `edge` by `delta` ms.
+fn drag_range(orig: (u64, u64), edge: Edge, delta: i64) -> (u64, u64) {
+    let (s, e) = (orig.0 as i64, orig.1 as i64);
+    let min = MIN_SCENE_MS as i64;
+    match edge {
+        Edge::Start => ((s + delta).clamp(0, e - min) as u64, orig.1),
+        Edge::End => (orig.0, (e + delta).max(s + min) as u64),
+        Edge::Body => {
+            let d = delta.max(-s);
+            ((s + d) as u64, (e + d) as u64)
+        }
+    }
+}
+
+fn edge_at(x: f32, x0: f32, x1: f32) -> Edge {
+    if (x - x0).abs() <= EDGE && x1 - x0 > EDGE * 2.5 {
+        Edge::Start
+    } else if (x - x1).abs() <= EDGE {
+        Edge::End
+    } else {
+        Edge::Body
+    }
+}
+
+/// Packs overlays into lanes so overlapping ones don't cover each other.
+fn overlay_lanes(app: &MvApp) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..app.project.overlays.len()).collect();
+    order.sort_by_key(|&i| app.project.overlays[i].start_ms);
+    let mut lane_end: Vec<u64> = Vec::new();
+    let mut lanes = vec![0; order.len()];
+    for i in order {
+        let o = &app.project.overlays[i];
+        let lane = lane_end.iter().position(|e| *e <= o.start_ms).unwrap_or(lane_end.len());
+        if lane == lane_end.len() {
+            lane_end.push(0);
+        }
+        lane_end[lane] = o.end_ms;
+        lanes[i] = lane;
+    }
+    let n = lane_end.len().max(1);
+    (lanes, n)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
     Ruler,
     Scenes,
+    Overlays,
     Lyrics,
     Music,
 }
 
-fn rows(top: f32) -> [(Row, f32, f32); 4] {
+type Rows = [(Row, f32, f32); 5];
+
+fn rows(top: f32, lanes: usize) -> Rows {
     let mut y = top;
-    [(Row::Ruler, RULER_H), (Row::Scenes, SCENE_H), (Row::Lyrics, LYRIC_H), (Row::Music, MUSIC_H)].map(|(row, h)| {
-        let r = (row, y, y + h);
-        y += h + ROW_GAP;
-        r
-    })
+    let overlay_h = lanes as f32 * LANE_H;
+    [(Row::Ruler, RULER_H), (Row::Scenes, SCENE_H), (Row::Overlays, overlay_h), (Row::Lyrics, LYRIC_H), (Row::Music, MUSIC_H)].map(
+        |(row, h)| {
+            let r = (row, y, y + h);
+            y += h + ROW_GAP;
+            r
+        },
+    )
 }
 
-fn total_height() -> f32 {
-    RULER_H + SCENE_H + LYRIC_H + MUSIC_H + ROW_GAP * 3.0
+fn total_height(lanes: usize) -> f32 {
+    let r = rows(0.0, lanes);
+    r[4].2
 }
 
 pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
     toolbar(app, ui);
     ui.add_space(2.0);
 
-    let height = total_height();
+    let lanes = overlay_lanes(app).1;
+    let height = total_height(lanes);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (label_rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, height), Sense::hover());
         let p = ui.painter();
-        for (row, y0, y1) in rows(label_rect.top()) {
+        for (row, y0, y1) in rows(label_rect.top(), lanes) {
             let text = match row {
                 Row::Ruler => "",
                 Row::Scenes => "장면",
+                Row::Overlays => "요소",
                 Row::Lyrics => "가사",
                 Row::Music => "음악",
             };
@@ -221,7 +283,7 @@ struct Geo {
 }
 
 impl Geo {
-    fn new(app: &MvApp, rect: Rect, rows: [(Row, f32, f32); 4]) -> Self {
+    fn new(app: &MvApp, rect: Rect, rows: Rows) -> Self {
         let mut t = 0;
         let (mut starts, mut ends) = (Vec::new(), Vec::new());
         for s in &app.project.scenes {
@@ -259,7 +321,8 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
     let pps = app.tl.pps;
     let x_of = |ms: u64| rect.left() + ms as f32 / 1000.0 * pps;
     let ms_of = |x: f32| (((x - rect.left()) / pps * 1000.0).max(0.0)) as u64;
-    let rows = rows(rect.top());
+    let (lanes, lane_count) = overlay_lanes(app);
+    let rows = rows(rect.top(), lane_count);
     let row_at = |y: f32| rows.iter().find(|(_, a, b)| y >= *a && y < *b).map(|r| r.0);
     let band = |row: Row| {
         let (_, a, b) = rows.iter().find(|r| r.0 == row).copied().unwrap();
@@ -267,6 +330,36 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
     };
     let geo = Geo::new(app, rect, rows);
     let alt = ui.input(|i| i.modifiers.alt);
+    let (oa, _) = band(Row::Overlays);
+    let overlay_rect = |i: usize, o: &mv_core::Overlay| {
+        let y = oa + lanes[i] as f32 * LANE_H;
+        Rect::from_min_max(Pos2::new(x_of(o.start_ms), y + 1.0), Pos2::new(x_of(o.end_ms), y + LANE_H - 1.0))
+    };
+    let overlay_hit = |project: &mv_core::Project, pos: Pos2| {
+        project
+            .overlays
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, o)| overlay_rect(*i, o).expand2(Vec2::new(EDGE / 2.0, 0.0)).contains(pos))
+            .map(|(i, _)| i)
+    };
+    let lyric_hit = |project: &mv_core::Project, pos: Pos2| {
+        project.lyrics.iter().position(|l| (x_of(l.start_ms) - EDGE / 2.0..=x_of(l.end_ms) + EDGE / 2.0).contains(&pos.x))
+    };
+
+    // Ctrl + wheel zooms around the pointer.
+    if resp.hovered()
+        && let Some(pos) = resp.hover_pos()
+    {
+        let zoom = ui.input(|i| i.zoom_delta());
+        if zoom != 1.0 {
+            let at = ms_of(pos.x) as f32 / 1000.0;
+            let new = (pps * zoom).clamp(2.0, 400.0);
+            app.tl.pps = new;
+            ui.scroll_with_delta(Vec2::new(-at * (new - pps), 0.0));
+        }
+    }
 
     // ---- interaction ----
     if resp.drag_started()
@@ -286,6 +379,24 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
             Some(Row::Music) if app.project.audio.is_some() => {
                 Drag::Music { start: app.project.audio.as_ref().unwrap().timeline_start_ms, grab: ms_of(origin.x) }
             }
+            Some(Row::Lyrics) => match lyric_hit(&app.project, origin) {
+                Some(i) => {
+                    let l = &app.project.lyrics[i];
+                    app.focus = Focus::Lyric(i);
+                    let edge = edge_at(origin.x, x_of(l.start_ms), x_of(l.end_ms));
+                    Drag::Lyric { index: i, edge, orig: (l.start_ms, l.end_ms), grab: ms_of(origin.x) }
+                }
+                None => Drag::Seek,
+            },
+            Some(Row::Overlays) => match overlay_hit(&app.project, origin) {
+                Some(i) => {
+                    let o = &app.project.overlays[i];
+                    app.focus = Focus::Overlay(o.id);
+                    let edge = edge_at(origin.x, x_of(o.start_ms), x_of(o.end_ms));
+                    Drag::Overlay { id: o.id, edge, orig: (o.start_ms, o.end_ms), grab: ms_of(origin.x) }
+                }
+                None => Drag::Seek,
+            },
             _ => Drag::Seek,
         });
         if matches!(app.tl.drag, Some(Drag::Seek)) {
@@ -306,6 +417,27 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                     a.timeline_start_ms = t;
                 }
             }
+            Drag::Lyric { index, edge, orig, grab } => {
+                let target = snap(app, (orig.0 as i64 + ms_of(pos.x) as i64 - grab as i64).max(0) as u64, pps, alt);
+                let raw = ms_of(pos.x) as i64 - grab as i64;
+                let delta = match edge {
+                    Edge::End => snap(app, (orig.1 as i64 + raw).max(0) as u64, pps, alt) as i64 - orig.1 as i64,
+                    _ => target as i64 - orig.0 as i64,
+                };
+                if let Some(l) = app.project.lyrics.get_mut(index) {
+                    (l.start_ms, l.end_ms) = drag_range(orig, edge, delta);
+                }
+            }
+            Drag::Overlay { id, edge, orig, grab } => {
+                let raw = ms_of(pos.x) as i64 - grab as i64;
+                let delta = match edge {
+                    Edge::End => snap(app, (orig.1 as i64 + raw).max(0) as u64, pps, alt) as i64 - orig.1 as i64,
+                    _ => snap(app, (orig.0 as i64 + raw).max(0) as u64, pps, alt) as i64 - orig.0 as i64,
+                };
+                if let Some(o) = app.project.overlays.iter_mut().find(|o| o.id == id) {
+                    (o.start_ms, o.end_ms) = drag_range(orig, edge, delta);
+                }
+            }
         }
     }
     if resp.drag_stopped() {
@@ -314,6 +446,9 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
         {
             app.project.move_scene(from, to);
             app.set_status("장면 순서를 바꿨습니다");
+        }
+        if let Some(Drag::Lyric { index, .. }) = app.tl.drag {
+            app.focus = Focus::Lyric(app.project.sort_lyrics(index));
         }
         app.tl.drag = None;
     }
@@ -339,25 +474,57 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
                 }
             }
             Some(Row::Music) if app.project.audio.is_some() => app.focus = Focus::Music,
+            Some(Row::Overlays) => match overlay_hit(&app.project, pos) {
+                Some(i) => {
+                    let o = &app.project.overlays[i];
+                    let (id, start, end) = (o.id, o.start_ms, o.end_ms);
+                    app.focus = Focus::Overlay(id);
+                    if !(start..end).contains(&app.playhead) {
+                        app.seek(start + (end - start).min(400) / 2);
+                    }
+                }
+                None => app.seek(ms_of(pos.x)),
+            },
             _ => app.seek(ms_of(pos.x)),
+        }
+        if let Some(Row::Lyrics) = row_at(pos.y)
+            && resp.double_clicked()
+            && lyric_hit(&app.project, pos).is_none()
+        {
+            let i = app.project.insert_lyric(ms_of(pos.x), 2000, "새 가사");
+            app.focus = Focus::Lyric(i);
         }
     }
     let media_drop = resp.dnd_hover_payload::<DragMedia>().is_some();
     if let Some(payload) = resp.dnd_release_payload::<DragMedia>()
         && let Some(pos) = resp.interact_pointer_pos().or(resp.hover_pos())
     {
-        let at = geo.insert_index(pos.x, None);
-        let range = app.project.insert_images(at, &payload.0, Template::Single);
-        app.selected = range.clone().map(|i| app.project.scenes[i].id).collect();
-        app.focus = Focus::Scenes;
-        app.set_status(format!("사진 {}장을 {}번째 위치에 넣었습니다", payload.0.len(), at + 1));
+        if row_at(pos.y) == Some(Row::Overlays) {
+            app.add_overlays(&payload.0, ms_of(pos.x));
+        } else {
+            let at = geo.insert_index(pos.x, None);
+            let range = app.project.insert_images(at, &payload.0, Template::Single);
+            app.selected = range.clone().map(|i| app.project.scenes[i].id).collect();
+            app.focus = Focus::Scenes;
+            app.set_status(format!("사진 {}장을 {}번째 위치에 넣었습니다", payload.0.len(), at + 1));
+        }
     }
-    if let Some(pos) = resp.hover_pos()
-        && row_at(pos.y) == Some(Row::Scenes)
-        && let Some(i) = geo.hit(pos)
-        && geo.near_end(i, pos.x)
-    {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    if let Some(pos) = resp.hover_pos() {
+        let resize = match row_at(pos.y) {
+            Some(Row::Scenes) => geo.hit(pos).is_some_and(|i| geo.near_end(i, pos.x)),
+            Some(Row::Lyrics) => lyric_hit(&app.project, pos).is_some_and(|i| {
+                let l = &app.project.lyrics[i];
+                edge_at(pos.x, x_of(l.start_ms), x_of(l.end_ms)) != Edge::Body
+            }),
+            Some(Row::Overlays) => overlay_hit(&app.project, pos).is_some_and(|i| {
+                let o = &app.project.overlays[i];
+                edge_at(pos.x, x_of(o.start_ms), x_of(o.end_ms)) != Edge::Body
+            }),
+            _ => false,
+        };
+        if resize {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
     }
 
     // Keep the playhead visible while playing.
@@ -464,8 +631,56 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
     if let Some(Drag::Move { to, from }) = app.tl.drag {
         marker(if to >= from { to + 1 } else { to });
     }
-    if media_drop && let Some(pos) = resp.hover_pos() {
+    if media_drop
+        && let Some(pos) = resp.hover_pos()
+        && row_at(pos.y) != Some(Row::Overlays)
+    {
         marker(insert_index(pos.x, None));
+    }
+
+    // Overlays (characters, stickers)
+    let (oa, ob) = band(Row::Overlays);
+    let (lanes, _) = overlay_lanes(app);
+    for (i, o) in app.project.overlays.iter().enumerate() {
+        let y = oa + lanes[i] as f32 * LANE_H;
+        let r = Rect::from_min_max(Pos2::new(x_of(o.start_ms), y + 1.0), Pos2::new(x_of(o.end_ms), y + LANE_H - 1.0));
+        if r.right() < clip.left() || r.left() > clip.right() {
+            continue;
+        }
+        painter.rect_filled(r, 4.0, theme::OVERLAY);
+        let tp = painter.with_clip_rect(r.shrink(2.0).intersect(clip));
+        let mut x = r.left() + 3.0;
+        if let Some((tex, a)) = app.assets.thumb(o.media) {
+            let tr = Rect::from_min_size(Pos2::new(x, r.top() + 2.0), Vec2::new((r.height() - 4.0) * a.min(2.0), r.height() - 4.0));
+            tp.image(tex.id(), tr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            x = tr.right() + 4.0;
+        }
+        let name = app.project.media(o.media).map_or("", |m| m.name.as_str());
+        let label = if o.bounce { format!("{name} ♪") } else { name.to_string() };
+        tp.text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
+        if app.focus == Focus::Overlay(o.id) {
+            painter.rect_stroke(r, 4.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        }
+    }
+    if media_drop
+        && let Some(pos) = resp.hover_pos()
+        && row_at(pos.y) == Some(Row::Overlays)
+    {
+        painter.rect_stroke(
+            Rect::from_min_max(Pos2::new(rect.left(), oa), Pos2::new(rect.right(), ob)),
+            4.0,
+            Stroke::new(2.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    if app.project.overlays.is_empty() {
+        painter.text(
+            Pos2::new(clip.left() + 12.0, (oa + ob) / 2.0),
+            Align2::LEFT_CENTER,
+            "투명 PNG 캐릭터·스티커를 여기로 끌어다 놓으면 장면 위에 올라갑니다",
+            FontId::proportional(12.0),
+            theme::MUTED,
+        );
     }
     if app.project.scenes.is_empty() {
         painter.text(
@@ -496,6 +711,16 @@ fn tracks(app: &mut MvApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response)
             l.text.replace('\n', " "),
             FontId::proportional(12.0),
             Color32::WHITE,
+        );
+    }
+
+    if app.project.lyrics.is_empty() {
+        painter.text(
+            Pos2::new(clip.left() + 12.0, (la + lb) / 2.0),
+            Align2::LEFT_CENTER,
+            "SRT를 끌어다 놓거나, 미디어의 [가사 입력]으로 직접 넣으세요 (두 번 클릭: 여기에 한 줄 추가)",
+            FontId::proportional(12.0),
+            theme::MUTED,
         );
     }
 

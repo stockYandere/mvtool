@@ -6,6 +6,7 @@ mod assets;
 mod bin;
 mod export_job;
 mod inspector;
+mod lyrics_tool;
 mod playback;
 mod preview;
 mod theme;

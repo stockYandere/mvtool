@@ -41,6 +41,36 @@ impl Project {
         if self.audio.as_ref().is_some_and(|a| a.media == id) {
             self.audio = None;
         }
+        self.overlays.retain(|o| o.media != id);
+    }
+
+    /// Places a picture over the scenes from `start_ms` for `duration_ms`.
+    pub fn add_overlay(&mut self, media: MediaId, start_ms: u64, duration_ms: u64) -> u32 {
+        let id = self.alloc_id();
+        // Stagger new overlays so several dropped at once don't hide each other.
+        let n = self.overlays.iter().filter(|o| o.start_ms < start_ms + duration_ms && start_ms < o.end_ms).count();
+        let x = [0.5, 0.25, 0.75, 0.35, 0.65][n % 5];
+        self.overlays.push(Overlay { id, media, start_ms, end_ms: start_ms + duration_ms.max(MIN_SCENE_MS), x, ..Overlay::default() });
+        id
+    }
+
+    pub fn overlay_index(&self, id: u32) -> Option<usize> {
+        self.overlays.iter().position(|o| o.id == id)
+    }
+
+    /// Adds a lyric line at `start_ms`, keeping the list in time order. Returns its index.
+    pub fn insert_lyric(&mut self, start_ms: u64, duration_ms: u64, text: &str) -> usize {
+        let lyric = Lyric { start_ms, end_ms: start_ms + duration_ms.max(MIN_SCENE_MS), text: text.to_string() };
+        let at = self.lyrics.partition_point(|l| l.start_ms <= start_ms);
+        self.lyrics.insert(at, lyric);
+        at
+    }
+
+    /// Re-sorts lyrics after their times were edited. Returns the new index of `index`.
+    pub fn sort_lyrics(&mut self, index: usize) -> usize {
+        let Some(moved) = self.lyrics.get(index).cloned() else { return index };
+        self.lyrics.sort_by_key(|l| (l.start_ms, l.end_ms));
+        self.lyrics.iter().position(|l| *l == moved).unwrap_or(index)
     }
 
     pub fn set_audio(&mut self, media: MediaId) {
@@ -269,7 +299,27 @@ impl Project {
         }
         scene.cells[cell] = Cell { media: Some(media), ..scene.cells[cell].clone() };
     }
+}
 
+/// Builds timed lyrics from tapped start times: each line lasts until the next
+/// tap, the last one for `last_ms`. Lines without a tap are left out.
+pub fn lyrics_from_taps(lines: &[String], taps: &[u64], last_ms: u64) -> Vec<Lyric> {
+    let n = lines.len().min(taps.len());
+    (0..n)
+        .map(|i| {
+            let start_ms = taps[i];
+            let end_ms = if i + 1 < n { taps[i + 1] } else { start_ms + last_ms };
+            Lyric { start_ms, end_ms: end_ms.max(start_ms + MIN_SCENE_MS), text: lines[i].clone() }
+        })
+        .collect()
+}
+
+/// Splits pasted lyrics into lines, dropping blank lines.
+pub fn lyric_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+impl Project {
     pub fn set_all_transitions(&mut self, transition: Transition) {
         self.settings.default_transition = transition;
         for s in &mut self.scenes {
@@ -408,6 +458,32 @@ mod tests {
         // At the end of the track there is nothing to pull.
         p.set_template(2, Template::Grid4);
         assert_eq!(p.fill_from_next(2), 0);
+    }
+
+    #[test]
+    fn overlays_and_lyric_edits() {
+        let (mut p, ids) = project_with_images(2);
+        let a = p.add_overlay(ids[0], 1000, 3000);
+        let b = p.add_overlay(ids[1], 2000, 3000);
+        assert_eq!(p.overlays[p.overlay_index(a).unwrap()].end_ms, 4000);
+        assert_ne!(p.overlays[0].x, p.overlays[1].x, "overlapping overlays are staggered");
+        p.remove_media(ids[1]);
+        assert!(p.overlay_index(b).is_none());
+
+        p.lyrics = vec![lyric(1000, 2000), lyric(5000, 6000)];
+        assert_eq!(p.insert_lyric(3000, 1000, "new"), 1);
+        p.lyrics[1].start_ms = 7000;
+        p.lyrics[1].end_ms = 8000;
+        assert_eq!(p.sort_lyrics(1), 2);
+    }
+
+    #[test]
+    fn tapping_lyrics() {
+        let lines = lyric_lines("첫 줄\n\n  둘째 줄 \n셋째");
+        assert_eq!(lines, ["첫 줄", "둘째 줄", "셋째"]);
+        let l = lyrics_from_taps(&lines, &[500, 2500], 3000);
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].start_ms, l[0].end_ms, l[1].end_ms), (500, 2500, 5500));
     }
 
     #[test]

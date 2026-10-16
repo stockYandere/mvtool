@@ -124,6 +124,9 @@ struct QuickArgs {
     /// 자동 줌·팬 끄기
     #[arg(long)]
     no_motion: bool,
+    /// 장면 위에 올릴 투명 PNG 캐릭터 (여러 번 지정 가능, 박자에 맞춰 통통 튐)
+    #[arg(long)]
+    character: Vec<PathBuf>,
     /// 만든 프로젝트를 .mvproj로도 저장
     #[arg(long)]
     save: Option<PathBuf>,
@@ -248,6 +251,26 @@ fn quick(args: QuickArgs) -> Result<()> {
             p.sync_to_beats(args.beats);
         }
     }
+    if !args.character.is_empty() {
+        if p.beat.is_none()
+            && let Some((bpm, offset_ms)) = audio.as_ref().and_then(mv_media::detect_bpm)
+        {
+            println!("BPM {bpm:.1} (캐릭터 박자)");
+            p.beat = Some(mv_core::Beat { bpm, offset_ms });
+        }
+        let total = p.total_ms();
+        let n = args.character.len();
+        for (i, c) in args.character.iter().enumerate() {
+            if !mv_media::is_image_file(c) {
+                bail!("캐릭터 그림이 아닙니다: {}", c.display());
+            }
+            let id = p.add_media(&file_name(c), &absolute(c), MediaKind::Image, None);
+            let o = p.add_overlay(id, 0, total);
+            let k = p.overlay_index(o).unwrap();
+            p.overlays[k].x = (i as f32 + 1.0) / (n as f32 + 1.0);
+            p.overlays[k].size = if n > 1 { 0.45 } else { 0.55 };
+        }
+    }
     println!("영상 길이: {}", srt::format_time(p.total_ms()));
 
     if let Some(path) = &args.save {
@@ -260,7 +283,7 @@ fn quick(args: QuickArgs) -> Result<()> {
 fn run_export(p: &Project, output: &Path) -> Result<()> {
     let cancel = AtomicBool::new(false);
     let mut last = 0;
-    let encoder = export(p, &ExportOptions { output: output.to_path_buf(), ffmpeg: None }, &cancel, |pr| {
+    let encoder = export(p, &ExportOptions { output: output.to_path_buf(), ffmpeg: None, quality: Default::default() }, &cancel, |pr| {
         let pct = pr.frame * 100 / pr.total.max(1);
         if pct >= last + 10 || pr.frame == pr.total {
             last = pct;

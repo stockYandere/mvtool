@@ -13,6 +13,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         Focus::Scenes if app.primary().is_some() => scene(app, ui),
         Focus::Music if app.project.audio.is_some() => music(app, ui),
         Focus::Lyric(i) if i < app.project.lyrics.len() => lyric(app, ui, i),
+        Focus::Overlay(id) if app.project.overlay_index(id).is_some() => overlay(app, ui, app.project.overlay_index(id).unwrap()),
         _ => project(app, ui),
     }
 }
@@ -392,13 +393,28 @@ fn lyric(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
         ui.label("끝");
         seconds(ui, &mut e, s + MIN_SCENE_MS, 86_400_000);
     });
-    l.start_ms = s;
-    l.end_ms = e;
+    let playhead = app.playhead;
+    ui.horizontal(|ui| {
+        if ui.small_button("재생 위치를 시작으로").clicked() && playhead + MIN_SCENE_MS < e {
+            s = playhead;
+        }
+        if ui.small_button("재생 위치를 끝으로").clicked() && playhead > s + MIN_SCENE_MS {
+            e = playhead;
+        }
+    });
+    let l = &mut app.project.lyrics[i];
+    if (l.start_ms, l.end_ms) != (s, e) {
+        (l.start_ms, l.end_ms) = (s, e);
+        app.focus = Focus::Lyric(app.project.sort_lyrics(i));
+    }
 
     ui.add_space(8.0);
     ui.label(egui::RichText::new("'가사에 맞추기'를 누르면 이 가사부터 첫 장면이 시작됩니다").small().color(theme::MUTED));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
+        if ui.button("가사 다시 입력").on_hover_text("붙여 넣고 들으면서 Enter로 시간 맞추기").clicked() {
+            crate::lyrics_tool::open(app);
+        }
         if ui.button("SRT로 저장").clicked()
             && let Some(p) = rfd::FileDialog::new().add_filter("SRT", &["srt"]).set_file_name("가사.srt").save_file()
         {
@@ -410,6 +426,97 @@ fn lyric(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
         if ui.button(egui::RichText::new("이 가사 삭제").color(theme::DANGER)).clicked() {
             app.project.lyrics.remove(i);
             app.focus = if app.project.lyrics.is_empty() { Focus::Project } else { Focus::Lyric(i.min(app.project.lyrics.len() - 1)) };
+        }
+    });
+}
+
+fn overlay(app: &mut MvApp, ui: &mut egui::Ui, i: usize) {
+    if header(ui, "요소", true) {
+        app.focus = Focus::Project;
+        return;
+    }
+    let media = app.project.overlays[i].media;
+    let name = app.project.media(media).map_or(String::new(), |m| m.name.clone());
+    ui.horizontal(|ui| {
+        if let Some((tex, aspect)) = app.assets.thumb(media) {
+            ui.image((tex.id(), Vec2::new(48.0 * aspect.min(2.0), 48.0)));
+        }
+        ui.label(egui::RichText::new(name).color(theme::MUTED));
+    });
+
+    section(ui, "시간");
+    let total = app.project.total_ms();
+    let scene_end = app.project.scene_at(app.playhead).map(|(k, _)| app.project.scene_start_ms(k) + app.project.scenes[k].duration_ms);
+    let playhead = app.playhead;
+    let o = &mut app.project.overlays[i];
+    let (mut start, mut end) = (o.start_ms, o.end_ms);
+    ui.horizontal(|ui| {
+        ui.label("시작");
+        seconds(ui, &mut start, 0, end.saturating_sub(MIN_SCENE_MS));
+        ui.label("끝");
+        seconds(ui, &mut end, start + MIN_SCENE_MS, 86_400_000);
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("재생 위치부터").clicked() {
+            let len = end - start;
+            start = playhead;
+            end = playhead + len;
+        }
+        if let Some(e) = scene_end.filter(|e| *e > start)
+            && ui.small_button("이 장면 끝까지").clicked()
+        {
+            end = e;
+        }
+        if total > start && ui.small_button("영상 끝까지").clicked() {
+            end = total;
+        }
+    });
+    (o.start_ms, o.end_ms) = (start, end.max(start + MIN_SCENE_MS));
+
+    section(ui, "위치 · 크기");
+    ui.add(egui::Slider::new(&mut o.size, 0.05..=1.5).text("크기").show_value(false));
+    ui.add(egui::Slider::new(&mut o.x, 0.0..=1.0).text("좌우").show_value(false));
+    ui.add(egui::Slider::new(&mut o.y, 0.1..=1.3).text("발 위치").show_value(false));
+    ui.checkbox(&mut o.flip, "좌우 뒤집기");
+    ui.label(egui::RichText::new("미리보기에서 끌어 옮기고, 휠로 크기 조절").small().color(theme::MUTED));
+
+    section(ui, "움직임");
+    ui.checkbox(&mut o.bounce, "박자에 맞춰 통통 튀기");
+    if o.bounce {
+        ui.add(egui::Slider::new(&mut o.bounce_strength, 0.01..=0.3).text("세기").show_value(false));
+    }
+    ui.horizontal(|ui| {
+        ui.label("나타나기/사라지기");
+        seconds(ui, &mut o.fade_ms, 0, 3000);
+    });
+    let bounce = o.bounce;
+    if bounce {
+        match app.project.beat {
+            Some(b) => {
+                ui.label(egui::RichText::new(format!("BPM {:.1} (음악 설정)", b.bpm)).small().color(theme::MUTED));
+            }
+            None => {
+                ui.label(egui::RichText::new("BPM이 없어 120으로 튑니다.").small().color(theme::MUTED));
+                if app.project.audio.is_some() && ui.small_button("음악에서 BPM 정하기").clicked() {
+                    app.focus = Focus::Music;
+                }
+            }
+        }
+    }
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("복제").clicked() {
+            let mut copy = app.project.overlays[i].clone();
+            copy.id = app.project.alloc_id();
+            copy.x = (copy.x + 0.1).min(1.0);
+            let id = copy.id;
+            app.project.overlays.push(copy);
+            app.focus = Focus::Overlay(id);
+        }
+        if ui.button(egui::RichText::new("삭제").color(theme::DANGER)).clicked() {
+            app.project.overlays.remove(i);
+            app.focus = Focus::Project;
         }
     });
 }

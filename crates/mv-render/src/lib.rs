@@ -62,6 +62,47 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
     Placement { x: rect.x + (rect.w - dw) / 2.0 - px * ox / 2.0, y: rect.y + (rect.h - dh) / 2.0 - py * oy / 2.0, scale }
 }
 
+/// Hop and squash of a bouncing overlay at `t_ms`: `(lift, scale_x, scale_y)`, where
+/// lift is a fraction of the overlay height. One short squash on the beat, then a hop.
+pub fn bounce(project: &Project, t_ms: u64, strength: f32) -> (f32, f32, f32) {
+    let beat = project.beat.unwrap_or(mv_core::Beat { bpm: 120.0, offset_ms: 0 });
+    if t_ms < beat.offset_ms || beat.bpm <= 0.0 {
+        return (0.0, 1.0, 1.0);
+    }
+    let phase = ((t_ms - beat.offset_ms) as f64 * beat.bpm as f64 / 60_000.0).fract() as f32;
+    let pi = std::f32::consts::PI;
+    let squash = if phase < 0.12 { (pi * phase / 0.12).sin() } else { 0.0 };
+    let hop = if (0.12..0.82).contains(&phase) { (pi * (phase - 0.12) / 0.70).sin() } else { 0.0 };
+    (hop * strength, 1.0 + strength * (squash * 0.6 - hop * 0.25), 1.0 + strength * (hop * 0.5 - squash * 0.8))
+}
+
+/// Where an overlay sits (ignoring bounce), in pixels of a `w`×`h` frame.
+pub fn overlay_rect(o: &mv_core::Overlay, img_w: f32, img_h: f32, w: f32, h: f32) -> mv_core::Rect {
+    let height = o.size.max(0.01) * h;
+    let width = height * img_w / img_h.max(1.0);
+    mv_core::Rect::new(o.x * w - width / 2.0, o.y * h - height, width, height)
+}
+
+fn draw_overlay(project: &Project, o: &mv_core::Overlay, img: &Pixmap, t_ms: u64, target: &mut Pixmap) {
+    let (w, h) = (target.width() as f32, target.height() as f32);
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let r = overlay_rect(o, iw, ih, w, h);
+    let fade = o.fade_ms.max(1) as f32;
+    let alpha = ((t_ms - o.start_ms) as f32 / fade).min((o.end_ms - t_ms) as f32 / fade).clamp(0.0, 1.0);
+    let alpha = if o.fade_ms == 0 { 1.0 } else { alpha };
+    let (lift, sx, sy) = if o.bounce { bounce(project, t_ms, o.bounce_strength) } else { (0.0, 1.0, 1.0) };
+    let scale = r.h / ih;
+    // Local space: image pixels with the feet (bottom centre) at the origin.
+    let flip = if o.flip { -1.0 } else { 1.0 };
+    let transform =
+        Transform::from_translate(o.x * w, o.y * h - lift * r.h).pre_scale(sx * scale * flip, sy * scale).pre_translate(-iw / 2.0, -ih);
+    let pattern = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, alpha, Transform::identity());
+    let paint = Paint { shader: pattern, anti_alias: true, ..Paint::default() };
+    if let Some(local) = Rect::from_xywh(0.0, 0.0, iw, ih) {
+        target.fill_rect(local, &paint, transform, None);
+    }
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -122,6 +163,12 @@ impl Renderer {
                 }
             } else {
                 self.draw_scene(project, images, scene, i, local, target, 1.0, 0.0, 0.0, quality);
+            }
+        }
+
+        for o in project.overlays.iter().filter(|o| o.start_ms <= t_ms && t_ms < o.end_ms) {
+            if let Some(img) = images.image(o.media) {
+                draw_overlay(project, o, &img, t_ms, target);
             }
         }
 
@@ -252,6 +299,32 @@ mod tests {
         let f = r.frame(&p, &cache, 3500, 160, 90, Quality::High);
         let (red, _, blue) = px(&f, 10, 45);
         assert!(red > 100 && blue > 100, "{red} {blue}");
+    }
+
+    #[test]
+    fn overlays_draw_over_scenes_and_hop_on_the_beat() {
+        let mut p = Project::new(200, 100);
+        p.settings.motion_amount = 0.0;
+        let bg = p.add_media("bg", "bg", MediaKind::Image, None);
+        let ch = p.add_media("ch", "ch", MediaKind::Image, None);
+        p.insert_images(0, &[bg], Template::Single);
+        let id = p.add_overlay(ch, 0, 3000);
+        let i = p.overlay_index(id).unwrap();
+        let o = &mut p.overlays[i];
+        (o.x, o.y, o.size, o.fade_ms, o.bounce) = (0.5, 1.0, 0.5, 0, false);
+        let cache = ImageCache::new(1000);
+        cache.insert(bg, solid(10, 10, (0, 0, 255)));
+        cache.insert(ch, solid(10, 10, (255, 0, 0)));
+        let f = Renderer::new().frame(&p, &cache, 100, 200, 100, Quality::High);
+        // 50 px tall square, feet at the bottom centre.
+        assert_eq!(px(&f, 100, 90), (255, 0, 0));
+        assert_eq!(px(&f, 100, 40), (0, 0, 255));
+        assert_eq!(px(&f, 60, 90), (0, 0, 255));
+
+        p.beat = Some(mv_core::Beat { bpm: 60.0, offset_ms: 0 });
+        assert_eq!(bounce(&p, 0, 0.1).0, 0.0);
+        let mid = bounce(&p, 470, 0.1);
+        assert!(mid.0 > 0.09 && mid.2 > 1.0, "{mid:?}");
     }
 
     #[test]

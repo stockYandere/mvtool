@@ -61,6 +61,13 @@ impl Assets {
         self.thumbs.get(&id)
     }
 
+    /// Drops what is known about a media file so it loads again (after relinking).
+    pub fn forget(&mut self, id: MediaId) {
+        self.failed.remove(&id);
+        self.thumbs.remove(&id);
+        self.audio.remove(&id);
+    }
+
     pub fn is_loading(&self) -> bool {
         !self.pending.is_empty()
     }

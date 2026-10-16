@@ -17,13 +17,13 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
-    pub fn start(project: Project, output: PathBuf, ffmpeg: PathBuf) -> Self {
+    pub fn start(project: Project, output: PathBuf, ffmpeg: PathBuf, quality: mv_export::ExportQuality) -> Self {
         let progress = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, done) = channel();
         let (p, c, out) = (progress.clone(), cancel.clone(), output.clone());
         std::thread::spawn(move || {
-            let opts = ExportOptions { output: out.clone(), ffmpeg: Some(ffmpeg) };
+            let opts = ExportOptions { output: out.clone(), ffmpeg: Some(ffmpeg), quality };
             let result = mv_export::export(&project, &opts, &c, |pr| *p.lock().unwrap() = Some(pr))
                 .map(|enc| format!("{}\n(H.264: {enc})", out.display()))
                 .map_err(|e| e.to_string());

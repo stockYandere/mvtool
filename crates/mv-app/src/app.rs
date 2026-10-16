@@ -24,6 +24,7 @@ pub enum Focus {
     Scenes,
     Music,
     Lyric(usize),
+    Overlay(u32),
 }
 
 /// Things that replace the project or walk history; run at the start of the
@@ -41,6 +42,8 @@ pub enum Action {
 enum Dialog {
     NewProject,
     Message(String, String),
+    Missing(Vec<PathBuf>),
+    Export,
     Unsaved(Box<Action>),
     UnsavedClose,
 }
@@ -64,6 +67,8 @@ pub struct MvApp {
     pub preview: PreviewState,
     pub beats_per_scene: u32,
     pub regroup_template: Template,
+    pub lyric_tool: Option<crate::lyrics_tool::LyricTool>,
+    export_quality: mv_export::ExportQuality,
     export: Option<ExportJob>,
     status: (String, Instant),
     actions: Vec<Action>,
@@ -100,6 +105,8 @@ impl MvApp {
             preview: PreviewState::default(),
             beats_per_scene: 4,
             regroup_template: Template::Grid4,
+            lyric_tool: None,
+            export_quality: mv_export::ExportQuality::Standard,
             export: None,
             status: (String::new(), Instant::now()),
             actions: Vec::new(),
@@ -187,15 +194,54 @@ impl MvApp {
         }
     }
 
-    /// End of everything on the timeline (video, music, lyrics).
+    /// End of everything on the timeline (video, music, lyrics, overlays).
     pub fn timeline_end(&self) -> u64 {
         let p = &self.project;
-        p.total_ms().max(p.audio_range().map_or(0, |r| r.1)).max(p.lyrics.iter().map(|l| l.end_ms).max().unwrap_or(0))
+        p.total_ms()
+            .max(p.audio_range().map_or(0, |r| r.1))
+            .max(p.lyrics.iter().map(|l| l.end_ms).max().unwrap_or(0))
+            .max(p.overlays.iter().map(|o| o.end_ms).max().unwrap_or(0))
+    }
+
+    /// Puts pictures over the scenes as overlays (characters, stickers) from `at_ms`,
+    /// lasting until the end of the scene there (at least 2 s).
+    pub fn add_overlays(&mut self, ids: &[mv_core::MediaId], at_ms: u64) {
+        let until = match self.project.scene_at(at_ms) {
+            Some((i, _)) if at_ms < self.project.total_ms() => self.project.scene_start_ms(i) + self.project.scenes[i].duration_ms,
+            _ => at_ms + 4000,
+        };
+        let mut last = None;
+        for &id in ids {
+            last = Some(self.project.add_overlay(id, at_ms, until.saturating_sub(at_ms).max(2000)));
+        }
+        if let Some(id) = last {
+            self.focus = Focus::Overlay(id);
+            // Step past the fade-in so the new overlay is visible in the preview.
+            self.seek(at_ms + 300);
+            self.set_status(format!("요소 {}개를 올렸습니다 · 미리보기에서 끌어 옮기고, 휠로 크기 조절", ids.len()));
+        }
+    }
+
+    /// Points missing media at files with the same name found under `dir`.
+    fn relink(&mut self, dir: &Path) -> usize {
+        let mut found = std::collections::HashMap::new();
+        index_files(dir, &mut found, 0);
+        let mut fixed = 0;
+        for m in &mut self.project.media {
+            if !Path::new(&m.path).exists()
+                && let Some(p) = Path::new(&m.path).file_name().and_then(|n| found.get(n))
+            {
+                m.path = abs(p);
+                self.assets.forget(m.id);
+                fixed += 1;
+            }
+        }
+        fixed
     }
 
     pub fn start_playback(&mut self) {
         let audio = self.project.audio.as_ref().and_then(|a| self.assets.audio.get(&a.media)).cloned();
-        if self.playhead >= self.project.total_ms().saturating_sub(10) {
+        if self.playhead >= self.timeline_end().saturating_sub(10) {
             self.playhead = 0;
         }
         self.playback.play(&self.project, audio.as_ref(), self.playhead);
@@ -210,6 +256,12 @@ impl MvApp {
     }
 
     pub fn delete_selected(&mut self) {
+        if let Focus::Overlay(id) = self.focus {
+            self.project.overlays.retain(|o| o.id != id);
+            self.focus = Focus::Project;
+            self.set_status("요소를 지웠습니다 · Ctrl+Z로 되돌리기");
+            return;
+        }
         let idx = self.selected_indices();
         if idx.is_empty() {
             return;
@@ -385,8 +437,7 @@ impl MvApp {
                     if missing.is_empty() {
                         self.set_status(format!("열었습니다: {}", path.display()));
                     } else {
-                        let list: Vec<String> = missing.iter().map(|m| m.display().to_string()).collect();
-                        self.dialog = Some(Dialog::Message("찾을 수 없는 파일".into(), list.join("\n")));
+                        self.dialog = Some(Dialog::Missing(missing));
                     }
                 }
                 Err(e) => self.dialog = Some(Dialog::Message("열지 못했습니다".into(), e.to_string())),
@@ -427,6 +478,14 @@ impl MvApp {
     fn start_export(&mut self) {
         if self.project.scenes.is_empty() {
             self.dialog = Some(Dialog::Message("출력할 장면이 없습니다".into(), "사진을 먼저 넣어 주세요.".into()));
+        } else {
+            self.dialog = Some(Dialog::Export);
+        }
+    }
+
+    fn choose_export_file(&mut self) {
+        if self.project.scenes.is_empty() {
+            self.dialog = Some(Dialog::Message("출력할 장면이 없습니다".into(), "사진을 먼저 넣어 주세요.".into()));
             return;
         }
         let Some(ffmpeg) = self.assets.ffmpeg.clone() else {
@@ -441,7 +500,7 @@ impl MvApp {
                 out.set_extension("mp4");
             }
             self.playback.stop();
-            self.export = Some(ExportJob::start(self.project.clone(), out, ffmpeg));
+            self.export = Some(ExportJob::start(self.project.clone(), out, ffmpeg, self.export_quality));
         }
     }
 
@@ -577,6 +636,53 @@ impl MvApp {
                         keep = false;
                     }
                 }
+                Dialog::Missing(files) => {
+                    ui.heading("찾을 수 없는 파일");
+                    ui.label("옮겨졌거나 이름이 바뀐 파일이 있습니다. 파일이 있는 폴더를 고르면 같은 이름의 파일을 찾아 다시 연결합니다.");
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for f in files {
+                            ui.label(egui::RichText::new(f.display().to_string()).small().color(theme::MUTED));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary("폴더에서 찾기")).clicked()
+                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                        {
+                            let fixed = self.relink(&dir);
+                            let left = mv_core::io::missing_media(&self.project).len();
+                            self.set_status(format!(
+                                "{fixed}개를 다시 연결했습니다{}",
+                                if left > 0 { format!(" · 아직 {left}개 없음") } else { String::new() }
+                            ));
+                            keep = left > 0;
+                        }
+                        if ui.button("닫기").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::Export => {
+                    ui.heading("MP4 내보내기");
+                    let s = &self.project.settings;
+                    ui.label(format!("{} × {} · {}fps · {}", s.width, s.height, s.fps, srt::format_time(self.project.total_ms())));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("화질");
+                        for q in mv_export::ExportQuality::ALL {
+                            ui.selectable_value(&mut self.export_quality, q, q.label());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary("저장할 위치 고르기")).clicked() {
+                            keep = false;
+                            self.choose_export_file();
+                        }
+                        if ui.button("취소").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
                 Dialog::Message(title, body) => {
                     ui.heading(title);
                     ui.add(egui::Label::new(body).wrap());
@@ -648,9 +754,12 @@ impl eframe::App for MvApp {
         self.run_actions();
         if let Some(pos) = self.playback.position() {
             self.playhead = pos;
-            if pos >= self.project.total_ms() {
+            // Play to the end of the video, or of the music while timing lyrics.
+            let tapping = self.lyric_tool.as_ref().is_some_and(|t| t.recording());
+            let end = if tapping || self.project.scenes.is_empty() { self.timeline_end() } else { self.project.total_ms() };
+            if pos >= end {
                 self.playback.stop();
-                self.playhead = self.project.total_ms();
+                self.playhead = end;
             }
             ctx.request_repaint();
         }
@@ -662,6 +771,7 @@ impl eframe::App for MvApp {
         if !dropped.is_empty() {
             self.import_paths(dropped);
         }
+        crate::lyrics_tool::keys(self, &ctx);
         self.shortcuts(&ctx);
 
         egui::Panel::top("top").frame(egui::Frame::side_top_panel(ui.style()).inner_margin(8.0)).show(ui, |ui| self.top_bar(ui));
@@ -681,6 +791,7 @@ impl eframe::App for MvApp {
         });
         egui::CentralPanel::default().show(ui, |ui| preview::show(self, ui));
 
+        crate::lyrics_tool::show(self, &ctx);
         bin::paint_drag_preview(self, &ctx);
         self.dialogs(&ctx);
         if let Some(job) = &mut self.export
@@ -709,6 +820,9 @@ impl eframe::App for MvApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::UnsavedClose);
         }
+        if self.lyric_tool.as_ref().is_some_and(|t| t.recording()) {
+            ctx.request_repaint();
+        }
         if self.assets.is_loading() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -719,6 +833,20 @@ impl eframe::App for MvApp {
             && let Some(a) = autosave_path()
         {
             std::fs::remove_file(a).ok();
+        }
+    }
+}
+
+fn index_files(dir: &Path, out: &mut std::collections::HashMap<std::ffi::OsString, PathBuf>, depth: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth < 6 {
+                index_files(&p, out, depth + 1);
+            }
+        } else if let Some(name) = p.file_name() {
+            out.entry(name.to_os_string()).or_insert(p);
         }
     }
 }

@@ -264,6 +264,47 @@ impl Default for SubtitleStyle {
     }
 }
 
+/// A picture placed over the scenes for a time range, independent of the
+/// scene track: a transparent PNG character, sticker or logo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub id: u32,
+    pub media: MediaId,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// Horizontal centre, as a fraction of the frame width.
+    pub x: f32,
+    /// Bottom ("feet") position, as a fraction of the frame height.
+    pub y: f32,
+    /// Height as a fraction of the frame height.
+    pub size: f32,
+    pub flip: bool,
+    /// Hop to the beat (uses the project BPM, 120 if none is set).
+    pub bounce: bool,
+    /// Hop height as a fraction of the overlay height.
+    pub bounce_strength: f32,
+    pub fade_ms: u64,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            id: 0,
+            media: 0,
+            start_ms: 0,
+            end_ms: 4000,
+            x: 0.5,
+            y: 0.95,
+            size: 0.6,
+            flip: false,
+            bounce: true,
+            bounce_strength: 0.08,
+            fade_ms: 200,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Beat {
     pub bpm: f32,
@@ -282,6 +323,8 @@ pub struct Project {
     pub lyrics: Vec<Lyric>,
     pub subtitle: SubtitleStyle,
     pub beat: Option<Beat>,
+    /// Pictures shown over the scenes; later entries are drawn on top.
+    pub overlays: Vec<Overlay>,
     pub next_id: u32,
 }
 
@@ -296,6 +339,7 @@ impl Default for Project {
             lyrics: Vec::new(),
             subtitle: SubtitleStyle::default(),
             beat: None,
+            overlays: Vec::new(),
             next_id: 1,
         }
     }

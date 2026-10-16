@@ -14,6 +14,7 @@ pub struct PreviewState {
     texture: Option<egui::TextureHandle>,
     key: Option<(u64, u64, [u32; 2])>,
     pan: Option<PanDrag>,
+    overlay_drag: Option<(u32, Pos2, f32, f32)>,
 }
 
 struct PanDrag {
@@ -129,8 +130,61 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         }
     }
 
+    // Overlays sit on top: click selects, drag moves, wheel resizes.
+    let overlay_rects: Vec<(usize, Rect)> = app
+        .project
+        .overlays
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.start_ms <= app.playhead && app.playhead < o.end_ms)
+        .filter_map(|(k, o)| {
+            let (iw, ih) = app.assets.images.as_ref().image_dims(o.media)?;
+            let r = mv_render::overlay_rect(o, iw, ih, pw, ph);
+            Some((k, Rect::from_min_size(frame.min + Vec2::new(r.x, r.y) * scale, Vec2::new(r.w, r.h) * scale)))
+        })
+        .collect();
+    let overlay_under = |pos: Pos2| overlay_rects.iter().rev().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
+    for (k, r) in &overlay_rects {
+        let id = app.project.overlays[*k].id;
+        if app.focus == Focus::Overlay(id) {
+            painter.rect_stroke(*r, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+        } else if pointer.is_some_and(|p| overlay_under(p) == Some(*k)) {
+            painter.rect_stroke(*r, 2.0, Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Outside);
+        }
+    }
+    let on_overlay = app.preview.overlay_drag.is_some() || pointer.and_then(overlay_under).is_some();
+    if let Some(pos) = pointer
+        && let Some(k) = overlay_under(pos)
+    {
+        let o = &mut app.project.overlays[k];
+        if resp.clicked() {
+            app.focus = Focus::Overlay(o.id);
+        }
+        if resp.drag_started() {
+            app.focus = Focus::Overlay(o.id);
+            app.preview.overlay_drag = Some((o.id, pos, o.x, o.y));
+        }
+        let scroll = ui.input(|inp| inp.smooth_scroll_delta.y);
+        if scroll != 0.0 && resp.hovered() {
+            o.size = (o.size * (1.0 + scroll / 400.0)).clamp(0.05, 1.5);
+            app.focus = Focus::Overlay(o.id);
+        }
+    }
+    if let Some((id, start, x, y)) = app.preview.overlay_drag {
+        if let (Some(pos), true) = (resp.interact_pointer_pos(), resp.dragged())
+            && let Some(o) = app.project.overlays.iter_mut().find(|o| o.id == id)
+        {
+            let d = pos - start;
+            o.x = (x + d.x / frame.width()).clamp(0.0, 1.0);
+            o.y = (y + d.y / frame.height()).clamp(0.1, 1.3);
+        }
+        if !resp.dragged() {
+            app.preview.overlay_drag = None;
+        }
+    }
+
     // Click selects the cell; drag pans the picture; wheel zooms it.
-    if let (Some(i), Some(pos)) = (current, pointer) {
+    if let (Some(i), Some(pos), false) = (current, pointer, on_overlay) {
         if resp.clicked()
             && let Some(ci) = hit(pos)
         {

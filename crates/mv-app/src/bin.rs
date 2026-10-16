@@ -52,10 +52,18 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         app.focus = Focus::Music;
     }
     let n = app.project.lyrics.len();
-    let text = if n > 0 { format!("가사 {n}줄") } else { "가사 없음 — SRT를 끌어다 놓으세요".into() };
-    if row(ui, "¶", text, matches!(app.focus, Focus::Lyric(_))).clicked() && n > 0 {
-        app.focus = Focus::Lyric(0);
-    }
+    let text = if n > 0 { format!("가사 {n}줄") } else { "가사 없음 — SRT 또는 직접 입력".into() };
+    ui.horizontal(|ui| {
+        let w = ui.available_width() - 64.0;
+        let r = ui.add(egui::Button::new(format!("¶  {text}")).selected(matches!(app.focus, Focus::Lyric(_))).min_size(Vec2::new(w, 26.0)));
+        if r.clicked() && n > 0 {
+            app.focus = Focus::Lyric(0);
+        }
+        if ui.add_sized([56.0, 26.0], egui::Button::new("입력")).on_hover_text("가사를 붙여 넣고, 들으면서 Enter로 시간 맞추기").clicked()
+        {
+            crate::lyrics_tool::open(app);
+        }
+    });
     ui.separator();
 
     let images: Vec<(MediaId, String)> =
@@ -68,7 +76,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
         return;
     }
 
-    let footer_h = if app.bin_selection.is_empty() { 0.0 } else { 34.0 };
+    let footer_h = if app.bin_selection.is_empty() { 0.0 } else { 70.0 };
     let tile = 76.0;
     egui::ScrollArea::vertical().max_height(ui.available_height() - footer_h).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -126,7 +134,7 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
 
     if !app.bin_selection.is_empty() {
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let n = app.bin_selection.len();
             if ui.add(theme::primary(&format!("끝에 추가 ({n})"))).on_hover_text("선택한 사진을 타임라인 끝에 한 장씩 넣습니다").clicked()
             {
@@ -135,6 +143,11 @@ pub fn show(app: &mut MvApp, ui: &mut egui::Ui) {
                 let range = app.project.insert_images(at, &ids, Template::Single);
                 app.selected = vec![app.project.scenes[range.start].id];
                 app.focus = Focus::Scenes;
+            }
+            if ui.button("요소로 올리기").on_hover_text("재생 위치의 장면 위에 캐릭터·스티커로 올립니다 (투명 PNG 추천)").clicked()
+            {
+                let ids = app.bin_selection.clone();
+                app.add_overlays(&ids, app.playhead);
             }
             if ui.button("삭제").on_hover_text("미디어와 타임라인에서 빼기 (원본 파일은 그대로)").clicked() {
                 for id in std::mem::take(&mut app.bin_selection) {

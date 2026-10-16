@@ -120,17 +120,32 @@ fn has_ext(path: &Path, list: &[&str]) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// Reads a lyrics file that may be UTF-8 (with or without BOM) or legacy Korean (CP949).
+/// Reads a lyrics file in UTF-8, UTF-16 (with BOM) or legacy Korean (EUC-KR / CP949).
 pub fn read_text_file(path: &Path) -> Result<String, MediaError> {
-    let bytes = std::fs::read(path)?;
-    match String::from_utf8(bytes) {
-        Ok(s) => Ok(s),
-        Err(e) => Ok(decode_cp949_lossy(e.as_bytes())),
+    Ok(decode_text(&std::fs::read(path)?))
+}
+
+pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc.decode_without_bom_handling(&bytes[bom..]).0.into_owned();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        // encoding_rs's EUC-KR is the Windows CP949 superset most Korean tools write.
+        Err(_) => encoding_rs::EUC_KR.decode_without_bom_handling(bytes).0.into_owned(),
     }
 }
 
-fn decode_cp949_lossy(bytes: &[u8]) -> String {
-    // Without a full CP949 table we fall back to lossy UTF-8; callers show a warning
-    // if the text looks broken. (Most current SRT tools write UTF-8.)
-    String::from_utf8_lossy(bytes).into_owned()
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn decodes_korean_encodings() {
+        let text = "1\n00:00:01,000 --> 00:00:02,000\n안녕 똠방각하\n";
+        let (cp949, _, _) = encoding_rs::EUC_KR.encode(text);
+        assert_eq!(super::decode_text(&cp949), text);
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(super::decode_text(&utf16), text);
+        assert_eq!(super::decode_text(format!("\u{feff}{text}").as_bytes()), text);
+    }
 }

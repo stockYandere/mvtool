@@ -8,6 +8,7 @@ pub const PANEL: Color32 = Color32::from_rgb(24, 26, 30);
 pub const TRACK: Color32 = Color32::from_rgb(34, 37, 43);
 pub const SCENE: Color32 = Color32::from_rgb(52, 70, 96);
 pub const LYRIC: Color32 = Color32::from_rgb(88, 70, 120);
+pub const OVERLAY: Color32 = Color32::from_rgb(120, 84, 60);
 pub const MUSIC: Color32 = Color32::from_rgb(46, 100, 80);
 pub const MUTED: Color32 = Color32::from_rgb(140, 145, 155);
 pub const DANGER: Color32 = Color32::from_rgb(255, 110, 110);
