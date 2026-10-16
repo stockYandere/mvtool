@@ -7,5 +7,6 @@ edition.workspace = true
 mv-core.workspace = true
 tiny-skia.workspace = true
 ab_glyph.workspace = true
+ttf-parser = "0.25"
 image.workspace = true
 rayon.workspace = true

@@ -18,6 +18,9 @@ use crate::preview::PreviewState;
 use crate::timeline::TimelineState;
 use crate::{bin, inspector, preview, theme, timeline};
 
+/// `(display name, file)` of fonts that can draw Hangul; `None` while scanning.
+pub type FontList = std::sync::Arc<std::sync::Mutex<Option<Vec<(String, PathBuf)>>>>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Project,
@@ -68,6 +71,9 @@ pub struct MvApp {
     pub beats_per_scene: u32,
     pub regroup_template: Template,
     pub lyric_tool: Option<crate::lyrics_tool::LyricTool>,
+    /// Korean-capable system fonts, filled in by a background scan.
+    pub fonts: FontList,
+    recent: Vec<PathBuf>,
     export_quality: mv_export::ExportQuality,
     export: Option<ExportJob>,
     status: (String, Instant),
@@ -78,10 +84,18 @@ pub struct MvApp {
     allow_close: bool,
 }
 
-fn autosave_path() -> Option<PathBuf> {
+fn data_file(name: &str) -> Option<PathBuf> {
     let dirs = directories::ProjectDirs::from("", "", "MVTool")?;
     std::fs::create_dir_all(dirs.data_dir()).ok()?;
-    Some(dirs.data_dir().join("autosave.mvproj"))
+    Some(dirs.data_dir().join(name))
+}
+
+fn autosave_path() -> Option<PathBuf> {
+    data_file("autosave.mvproj")
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    data_file("recent.json").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 impl MvApp {
@@ -106,6 +120,8 @@ impl MvApp {
             beats_per_scene: 4,
             regroup_template: Template::Grid4,
             lyric_tool: None,
+            fonts: Default::default(),
+            recent: load_recent(),
             export_quality: mv_export::ExportQuality::Standard,
             export: None,
             status: (String::new(), Instant::now()),
@@ -121,6 +137,8 @@ impl MvApp {
             [] => {}
             files => app.import_paths(files.to_vec()),
         }
+        let fonts = app.fonts.clone();
+        std::thread::spawn(move || *fonts.lock().unwrap() = Some(mv_render::korean_system_fonts()));
         if app.assets.ffmpeg.is_none() {
             app.set_status("ffmpeg를 찾지 못했습니다. 음악 불러오기와 MP4 출력에 필요합니다 (README 참고).");
         }
@@ -384,6 +402,7 @@ impl MvApp {
         match mv_core::io::save(&self.project, &path) {
             Ok(()) => {
                 self.set_status(format!("저장했습니다: {}", path.display()));
+                self.remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
                 if let Some(a) = autosave_path() {
@@ -433,6 +452,7 @@ impl MvApp {
             Action::Open(path) => match mv_core::io::load(&path) {
                 Ok(p) => {
                     let missing = mv_core::io::missing_media(&p);
+                    self.remember(&path);
                     self.replace_project(p, Some(path.clone()));
                     if missing.is_empty() {
                         self.set_status(format!("열었습니다: {}", path.display()));
@@ -466,6 +486,16 @@ impl MvApp {
                     self.save_to(p);
                 }
             }
+        }
+    }
+
+    /// Puts a project at the top of the recent list.
+    fn remember(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(8);
+        if let Some(file) = data_file("recent.json") {
+            std::fs::write(file, serde_json::to_string(&self.recent).unwrap_or_default()).ok();
         }
     }
 
@@ -631,6 +661,18 @@ impl MvApp {
                             }
                         }
                     });
+                    let recent: Vec<PathBuf> = self.recent.iter().filter(|p| p.exists()).cloned().collect();
+                    if !recent.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("최근 프로젝트").strong().color(theme::ACCENT));
+                        for p in recent {
+                            let name = name_of(&p);
+                            if ui.button(&name).on_hover_text(p.display().to_string()).clicked() {
+                                self.actions.push(Action::Open(p));
+                                keep = false;
+                            }
+                        }
+                    }
                     ui.add_space(8.0);
                     if ui.button("닫기").clicked() {
                         keep = false;

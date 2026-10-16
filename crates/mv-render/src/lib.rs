@@ -10,7 +10,7 @@ use mv_core::{Fit, Motion, Project, Scene, TransitionKind};
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
 
 pub use images::{ImageCache, ImageSource, load_image, shrink, to_pixmap};
-pub use text::TextRenderer;
+pub use text::{TextRenderer, korean_system_fonts, load_font};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -101,6 +101,25 @@ fn draw_overlay(project: &Project, o: &mv_core::Overlay, img: &Pixmap, t_ms: u64
     if let Some(local) = Rect::from_xywh(0.0, 0.0, iw, ih) {
         target.fill_rect(local, &paint, transform, None);
     }
+}
+
+fn rounded_rect(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
+    let k = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    // Cubic approximation of a quarter circle.
+    let c = k * (1.0 - 0.552_284_8);
+    let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(l + k, t);
+    pb.line_to(rt - k, t);
+    pb.cubic_to(rt - c, t, rt, t + c, rt, t + k);
+    pb.line_to(rt, b - k);
+    pb.cubic_to(rt, b - c, rt - c, b, rt - k, b);
+    pb.line_to(l + k, b);
+    pb.cubic_to(l + c, b, l, b - c, l, b - k);
+    pb.line_to(l, t + k);
+    pb.cubic_to(l, t + c, l + c, t, l + k, t);
+    pb.close();
+    pb.finish()
 }
 
 fn ease(t: f32) -> f32 {
@@ -226,8 +245,16 @@ impl Renderer {
             let paint = Paint { shader: pattern, anti_alias: false, ..Paint::default() };
             // Only the part of the picture inside the cell is drawn.
             let visible = Rect::from_xywh(rect.x + dx, rect.y + dy, rect.w, rect.h);
-            if let Some(r) = visible {
-                target.fill_rect(r, &paint, Transform::identity(), None);
+            let radius = project.settings.cell_radius.clamp(0.0, 0.5) * rect.w.min(rect.h);
+            match visible {
+                Some(r) if radius >= 0.5 => {
+                    if let Some(path) = rounded_rect(r, radius) {
+                        let paint = Paint { anti_alias: true, ..paint };
+                        target.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+                Some(r) => target.fill_rect(r, &paint, Transform::identity(), None),
+                None => {}
             }
         }
     }
@@ -325,6 +352,20 @@ mod tests {
         assert_eq!(bounce(&p, 0, 0.1).0, 0.0);
         let mid = bounce(&p, 470, 0.1);
         assert!(mid.0 > 0.09 && mid.2 > 1.0, "{mid:?}");
+    }
+
+    #[test]
+    fn rounded_cells_leave_corners_to_the_background() {
+        let mut p = Project::new(100, 100);
+        p.settings.motion_amount = 0.0;
+        p.settings.cell_radius = 0.3;
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        p.insert_images(0, &[a], Template::Single);
+        let cache = ImageCache::new(100);
+        cache.insert(a, solid(10, 10, (255, 0, 0)));
+        let f = Renderer::new().frame(&p, &cache, 0, 100, 100, Quality::High);
+        assert_eq!(px(&f, 1, 1), (0, 0, 0));
+        assert_eq!(px(&f, 50, 50), (255, 0, 0));
     }
 
     #[test]

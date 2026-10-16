@@ -31,6 +31,8 @@ pub struct Settings {
     pub background: Rgba,
     /// Gap between cells of a multi-cell frame, as a fraction of the shorter output side.
     pub cell_gap: f32,
+    /// Corner rounding of cells, as a fraction of the cell's shorter side (0 – 0.5).
+    pub cell_radius: f32,
     /// Duration used for newly added scenes.
     pub default_scene_ms: u64,
     /// Transition given to newly added scenes.
@@ -47,6 +49,7 @@ impl Default for Settings {
             fps: 30,
             background: Rgba::BLACK,
             cell_gap: 0.0,
+            cell_radius: 0.0,
             default_scene_ms: 3000,
             default_transition: Transition { kind: TransitionKind::Crossfade, duration_ms: 400 },
             motion_amount: 0.08,
@@ -247,6 +250,8 @@ pub struct SubtitleStyle {
     /// Optional box behind the text.
     pub box_color: Option<Rgba>,
     pub bold: bool,
+    /// A font file to use instead of the bundled Nanum Gothic.
+    pub font: Option<String>,
 }
 
 impl Default for SubtitleStyle {
@@ -260,6 +265,7 @@ impl Default for SubtitleStyle {
             bottom: 0.08,
             box_color: None,
             bold: true,
+            font: None,
         }
     }
 }

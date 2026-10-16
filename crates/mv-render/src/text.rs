@@ -1,13 +1,77 @@
 //! Subtitle drawing: glyph outlines turned into vector paths, so the outline
 //! stroke and fill stay crisp at any output size.
 
-use ab_glyph::{Font, FontArc, GlyphId, OutlineCurve, PxScale, ScaleFont};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use ab_glyph::{Font, FontArc, FontVec, GlyphId, OutlineCurve, PxScale, ScaleFont};
 use mv_core::{Rgba, SubtitleStyle};
 use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 pub struct TextRenderer {
     regular: FontArc,
     bold: FontArc,
+    /// Fonts chosen by path, loaded on first use (`None` = failed to load).
+    custom: Mutex<HashMap<String, Option<FontArc>>>,
+}
+
+/// Loads a TrueType/OpenType font or the first face of a collection (.ttc).
+pub fn load_font(path: &Path) -> Option<FontArc> {
+    let data = std::fs::read(path).ok()?;
+    FontVec::try_from_vec_and_index(data, 0).ok().map(FontArc::new)
+}
+
+/// Fonts installed on this computer that can draw Hangul, as `(name, path)`, sorted by name.
+pub fn korean_system_fonts() -> Vec<(String, PathBuf)> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        dirs.push(PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Microsoft\\Windows\\Fonts"));
+        }
+    } else if cfg!(target_os = "macos") {
+        dirs.extend(["/Library/Fonts", "/System/Library/Fonts"].map(PathBuf::from));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+    } else {
+        dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/share/fonts"));
+        }
+    }
+    let mut files = Vec::new();
+    for d in dirs {
+        collect_font_files(&d, &mut files, 0);
+    }
+    let mut out: Vec<(String, PathBuf)> = files.into_iter().filter_map(|p| Some((korean_font_name(&p)?, p))).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && depth < 4 {
+            collect_font_files(&p, out, depth + 1);
+        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| ["ttf", "otf", "ttc"].contains(&x.to_ascii_lowercase().as_str())) {
+            out.push(p);
+        }
+    }
+}
+
+/// The display name of a font that has Hangul glyphs (Korean name preferred).
+fn korean_font_name(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    let face = ttf_parser::Face::parse(&data, 0).ok()?;
+    face.glyph_index('가')?;
+    let names: Vec<_> = face.names().into_iter().filter(|n| n.name_id == ttf_parser::name_id::FULL_NAME).collect();
+    let korean = names.iter().find(|n| n.language() == ttf_parser::Language::Korean_Korea).and_then(|n| n.to_string());
+    let english = names.iter().find(|n| n.language() == ttf_parser::Language::English_UnitedStates).and_then(|n| n.to_string());
+    korean.or(english).or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
 }
 
 static REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NanumGothic-Regular.ttf");
@@ -25,13 +89,21 @@ impl Default for TextRenderer {
         TextRenderer {
             regular: FontArc::try_from_slice(REGULAR).expect("bundled font"),
             bold: FontArc::try_from_slice(BOLD).expect("bundled font"),
+            custom: Mutex::default(),
         }
     }
 }
 
 impl TextRenderer {
-    fn font(&self, bold: bool) -> &FontArc {
-        if bold { &self.bold } else { &self.regular }
+    fn font(&self, style: &SubtitleStyle) -> FontArc {
+        if let Some(path) = &style.font {
+            let mut custom = self.custom.lock().unwrap();
+            let font = custom.entry(path.clone()).or_insert_with(|| load_font(Path::new(path)));
+            if let Some(f) = font {
+                return f.clone();
+            }
+        }
+        if style.bold { self.bold.clone() } else { self.regular.clone() }
     }
 
     fn width(&self, font: &FontArc, scale: PxScale, text: &str) -> f32 {
@@ -137,7 +209,7 @@ impl TextRenderer {
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
         let size = (style.size * h).max(4.0);
         let scale = PxScale::from(size);
-        let font = self.font(style.bold);
+        let font = &self.font(style);
         let lines = self.wrap(font, scale, text, w * 0.9);
         if lines.is_empty() {
             return;
@@ -166,5 +238,26 @@ impl TextRenderer {
             }
             pixmap.fill_path(&path, &paint(style.color, alpha), FillRule::Winding, Transform::identity(), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_korean_font_names_and_custom_fonts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/NanumGothic-Regular.ttf");
+        let name = korean_font_name(&path).unwrap();
+        assert!(name.contains("나눔") || name.contains("Nanum"), "{name}");
+        let style = SubtitleStyle { font: Some(path.to_string_lossy().into_owned()), ..SubtitleStyle::default() };
+        let mut pixmap = tiny_skia::Pixmap::new(320, 180).unwrap();
+        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0);
+        assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
+        // A missing font falls back to the bundled one instead of drawing nothing.
+        let style = SubtitleStyle { font: Some("/nope.ttf".into()), ..SubtitleStyle::default() };
+        let mut pixmap = tiny_skia::Pixmap::new(320, 180).unwrap();
+        TextRenderer::default().draw_subtitle(&mut pixmap, "가나다", &style, 1.0);
+        assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
     }
 }

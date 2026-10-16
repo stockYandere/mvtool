@@ -265,6 +265,7 @@ fn project(app: &mut MvApp, ui: &mut egui::Ui) {
     });
     ui.add(egui::Slider::new(&mut s.motion_amount, 0.0..=0.25).text("움직임 강도").show_value(false));
     ui.add(egui::Slider::new(&mut s.cell_gap, 0.0..=0.06).text("칸 사이 간격").show_value(false));
+    ui.add(egui::Slider::new(&mut s.cell_radius, 0.0..=0.3).text("모서리 둥글게").show_value(false));
     color(ui, &mut s.background, "배경·간격 색");
 
     section(ui, "자막");
@@ -273,7 +274,43 @@ fn project(app: &mut MvApp, ui: &mut egui::Ui) {
     ui.add(egui::Slider::new(&mut st.size, 0.025..=0.12).text("글자 크기").show_value(false));
     ui.add(egui::Slider::new(&mut st.bottom, 0.02..=0.5).text("아래 여백").show_value(false));
     ui.add(egui::Slider::new(&mut st.outline_width, 0.0..=0.3).text("테두리 두께").show_value(false));
-    ui.checkbox(&mut st.bold, "굵게");
+    let fonts = app.fonts.lock().unwrap().clone();
+    let current = match &st.font {
+        None => "나눔고딕 (기본)".to_string(),
+        Some(p) => fonts
+            .as_ref()
+            .and_then(|f| f.iter().find(|(_, path)| path.to_string_lossy() == *p).map(|(n, _)| n.clone()))
+            .unwrap_or_else(|| std::path::Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned())),
+    };
+    ui.horizontal(|ui| {
+        ui.label("글꼴");
+        egui::ComboBox::from_id_salt("font").selected_text(current).width(180.0).height(320.0).show_ui(ui, |ui| {
+            if ui.selectable_label(st.font.is_none(), "나눔고딕 (기본)").clicked() {
+                st.font = None;
+            }
+            match &fonts {
+                None => {
+                    ui.label(egui::RichText::new("글꼴 찾는 중…").color(theme::MUTED));
+                }
+                Some(list) => {
+                    for (name, path) in list {
+                        let p = path.to_string_lossy().into_owned();
+                        if ui.selectable_label(st.font.as_deref() == Some(p.as_str()), name).clicked() {
+                            st.font = Some(p);
+                        }
+                    }
+                }
+            }
+        });
+        if ui.small_button("파일…").on_hover_text("TTF / OTF / TTC 글꼴 파일 고르기").clicked()
+            && let Some(p) = rfd::FileDialog::new().add_filter("글꼴", &["ttf", "otf", "ttc"]).pick_file()
+        {
+            st.font = Some(p.to_string_lossy().into_owned());
+        }
+    });
+    if st.font.is_none() {
+        ui.checkbox(&mut st.bold, "굵게");
+    }
     color(ui, &mut st.color, "글자 색");
     color(ui, &mut st.outline, "테두리 색");
     let mut boxed = st.box_color.is_some();

@@ -2122,6 +2122,7 @@ dependencies = [
  "mv-core",
  "rayon",
  "tiny-skia 0.12.0",
+ "ttf-parser",
 ]
 
 [[package]]
