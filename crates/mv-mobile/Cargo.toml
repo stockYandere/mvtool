@@ -1,0 +1,19 @@
+[package]
+name = "mv-mobile"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mv_mobile"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mv-core.workspace = true
+mv-render.workspace = true
+mv-media.workspace = true
+tiny-skia.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "pcm", "ogg", "vorbis", "alac", "adpcm"] }
+jni = "0.21"

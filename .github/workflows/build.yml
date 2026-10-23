@@ -66,3 +66,42 @@ jobs:
         with:
           files: MVTool-windows.zip
           generate_release_notes: true
+
+  android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+      - run: rustup target add aarch64-linux-android && cargo install cargo-ndk --locked
+      - name: Dart checks
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter analyze
+      - name: Build APK (the Gradle build compiles the Rust engine)
+        working-directory: mobile
+        run: |
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk ../MVTool-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MVTool-android
+          path: MVTool-android.apk
+      - name: Release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MVTool-android.apk

@@ -1,0 +1,19 @@
+gradle-wrapper.jar
+/.gradle
+/captures/
+/gradlew
+/gradlew.bat
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks
+
+# The sideload signing key is kept on purpose (private repo); see app/build.gradle.kts.
+!app/mvtool-sideload.jks
+# Built from crates/mv-mobile by the buildRust task.
+app/src/main/jniLibs/

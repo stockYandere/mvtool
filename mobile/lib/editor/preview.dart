@@ -1,0 +1,255 @@
+// The video preview: frames from the engine, tap to select a picture cell or
+// overlay, drag/pinch/rotate to move and size them.
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import '../model.dart';
+import 'controller.dart';
+
+/// Sends the latest of a stream of edits, one at a time (drags make many).
+class Throttle {
+  Throttle(this.c);
+  final EditorController c;
+  bool _busy = false;
+  (String, Map<String, Object?>)? _pending;
+
+  void send(String op, Map<String, Object?> args) {
+    _pending = (op, {...args, 'history': false});
+    if (!_busy) _pump();
+  }
+
+  Future<void> _pump() async {
+    while (_pending != null) {
+      final (op, args) = _pending!;
+      _pending = null;
+      _busy = true;
+      try {
+        await c.run(op, args);
+      } catch (_) {
+        // A dropped intermediate step is fine; the next one carries the latest state.
+      }
+      _busy = false;
+    }
+  }
+}
+
+class Preview extends StatefulWidget {
+  const Preview({super.key, required this.c});
+  final EditorController c;
+
+  @override
+  State<Preview> createState() => _PreviewState();
+}
+
+enum _Drag { none, overlay, cell }
+
+class _PreviewState extends State<Preview> {
+  ui.Image? _image;
+  bool _rendering = false;
+  bool _dirty = true;
+  Size _size = Size.zero;
+  double _dpr = 1;
+  List<double>? _overlayRect;
+  late final Throttle _throttle = Throttle(widget.c);
+
+  _Drag _drag = _Drag.none;
+  Json? _start;
+  Json? _editing;
+  double _startRotation = 0;
+
+  EditorController get c => widget.c;
+
+  @override
+  void initState() {
+    super.initState();
+    c.addListener(_changed);
+    c.playhead.addListener(_request);
+  }
+
+  @override
+  void dispose() {
+    c.removeListener(_changed);
+    c.playhead.removeListener(_request);
+    _image?.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    _request();
+    _fetchOverlayRect();
+  }
+
+  Future<void> _fetchOverlayRect() async {
+    final o = c.selectedOverlay;
+    if (o == null) {
+      if (_overlayRect != null) setState(() => _overlayRect = null);
+      return;
+    }
+    try {
+      final r = (await c.engine.call('overlay_rect', {'id': o['id']}))['result'] as List?;
+      if (mounted) setState(() => _overlayRect = r?.map((v) => (v as num).toDouble()).toList());
+    } catch (_) {}
+  }
+
+  void _request() {
+    _dirty = true;
+    if (!_rendering) _render();
+  }
+
+  Future<void> _render() async {
+    if (_size.isEmpty) return;
+    _rendering = true;
+    while (_dirty) {
+      _dirty = false;
+      // Fewer pixels than the screen: the engine renders on the CPU.
+      final longSide = math.max(_size.width, _size.height) * _dpr;
+      final k = math.min(1.0, (c.playing ? 720 : 1080) / longSide) * _dpr;
+      final w = math.max(2, (_size.width * k).round());
+      final h = math.max(2, (_size.height * k).round());
+      final img = await c.engine.frame(c.playhead.value, w, h);
+      if (!mounted) {
+        img?.dispose();
+        return;
+      }
+      if (img != null) {
+        setState(() {
+          _image?.dispose();
+          _image = img;
+        });
+      }
+    }
+    _rendering = false;
+  }
+
+  Offset _norm(Offset p) => Offset(p.dx / _size.width, p.dy / _size.height);
+
+  Future<void> _tap(Offset pos) async {
+    final n = _norm(pos);
+    final r = (await c.engine.call('hit', {'t': c.playhead.value, 'x': n.dx, 'y': n.dy}))['result'] as Json;
+    if (r['overlay'] != null) {
+      c.select(Sel.overlay, overlay: r['overlay'] as int);
+    } else if (r['scene'] != null) {
+      final same = c.sel == Sel.scene && c.scene == r['scene'] && c.cell == r['cell'];
+      if (same) {
+        c.deselect();
+      } else {
+        c.select(Sel.scene, scene: r['scene'] as int, cell: r['cell'] as int?);
+      }
+    } else {
+      c.deselect();
+    }
+  }
+
+  List<double>? _cellRect() {
+    final s = c.selectedScene;
+    if (s == null || c.cell == null) return null;
+    if (c.project.sceneAt(c.playhead.value) != c.scene) return null;
+    final rects = templateRects(s['template'] as String, (s['ratio'] as num?)?.toDouble() ?? 0.5);
+    return c.cell! < rects.length ? rects[c.cell!] : null;
+  }
+
+  bool _overlayVisible() {
+    final o = c.selectedOverlay;
+    final t = c.playhead.value;
+    return o != null && t >= (o['start_ms'] as int) && t < (o['end_ms'] as int);
+  }
+
+  bool _inside(List<double>? r, Offset n) => r != null && n.dx >= r[0] && n.dx <= r[0] + r[2] && n.dy >= r[1] && n.dy <= r[1] + r[3];
+
+  void _scaleStart(ScaleStartDetails d) {
+    final n = _norm(d.localFocalPoint);
+    final o = c.selectedOverlay;
+    if (o != null && _overlayVisible() && _inside(_overlayRect, n)) {
+      _drag = _Drag.overlay;
+      _start = copyJson(o);
+      _startRotation = (o['rotation'] as num).toDouble();
+    } else if (_inside(_cellRect(), n)) {
+      _drag = _Drag.cell;
+      _start = copyJson(c.selectedScene!);
+    } else {
+      _drag = _Drag.none;
+      return;
+    }
+    _editing = copyJson(_start!);
+    c.checkpoint();
+  }
+
+  void _scaleUpdate(ScaleUpdateDetails d) {
+    final start = _start;
+    final e = _editing;
+    if (start == null || e == null) return;
+    final dx = d.focalPointDelta.dx / _size.width;
+    final dy = d.focalPointDelta.dy / _size.height;
+    if (_drag == _Drag.overlay) {
+      e['x'] = ((e['x'] as num) + dx).clamp(-0.2, 1.2);
+      e['y'] = ((e['y'] as num) + dy).clamp(-0.2, 1.4);
+      e['size'] = ((start['size'] as num) * d.scale).clamp(0.02, 2.0);
+      e['rotation'] = _startRotation + d.rotation * 180 / math.pi;
+      _overlayRect = null;
+      _throttle.send('set_overlay', {'overlay': e});
+    } else if (_drag == _Drag.cell) {
+      final cell = (e['cells'] as List)[c.cell!] as Json;
+      final r = _cellRect() ?? [0, 0, 1, 1];
+      final startCell = (start['cells'] as List)[c.cell!] as Json;
+      final zoom = ((startCell['zoom'] as num) * d.scale).clamp(1.0, 5.0);
+      cell['zoom'] = zoom;
+      // Dragging right shows more of the left side.
+      cell['pan_x'] = ((cell['pan_x'] as num) - dx / r[2] * 2 / zoom).clamp(-1.0, 1.0);
+      cell['pan_y'] = ((cell['pan_y'] as num) - dy / r[3] * 2 / zoom).clamp(-1.0, 1.0);
+      _throttle.send('set_scene', {'index': c.scene, 'scene': e});
+    }
+  }
+
+  void _scaleEnd(ScaleEndDetails d) {
+    _drag = _Drag.none;
+    _start = null;
+    _editing = null;
+    Timer(const Duration(milliseconds: 150), _fetchOverlayRect);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = c.project;
+    return Center(
+      child: AspectRatio(
+        aspectRatio: p.width / p.height,
+        child: LayoutBuilder(builder: (context, box) {
+          final size = box.biggest;
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          if (size != _size || dpr != _dpr) {
+            _size = size;
+            _dpr = dpr;
+            WidgetsBinding.instance.addPostFrameCallback((_) => _request());
+          }
+          final cellRect = _cellRect();
+          return GestureDetector(
+            onTapUp: (d) => _tap(d.localPosition),
+            onScaleStart: _scaleStart,
+            onScaleUpdate: _scaleUpdate,
+            onScaleEnd: _scaleEnd,
+            child: Stack(fit: StackFit.expand, children: [
+              const ColoredBox(color: Colors.black),
+              if (_image != null) RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
+              if (p.scenes.isEmpty)
+                const Center(child: Text('아래 [사진] 버튼으로\n사진을 넣어 주세요', textAlign: TextAlign.center, style: TextStyle(color: Colors.white54))),
+              if (cellRect != null && !c.playing) _box(cellRect, size, Colors.white),
+              if (_overlayRect != null && !c.playing && _overlayVisible()) _box(_overlayRect!, size, const Color(0xFFFFD54F)),
+            ]),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _box(List<double> r, Size size, Color color) => Positioned(
+        left: r[0] * size.width,
+        top: r[1] * size.height,
+        width: r[2] * size.width,
+        height: r[3] * size.height,
+        child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: color, width: 2)))),
+      );
+}

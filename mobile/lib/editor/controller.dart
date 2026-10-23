@@ -1,0 +1,259 @@
+// Editor state: the project from the engine, selection, playhead and playback,
+// autosave. Widgets listen to it and send edits through [run].
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+
+import '../engine.dart';
+import '../model.dart';
+import '../platform.dart';
+
+enum Sel { none, scene, audio, overlay, lyric }
+
+class EditorController extends ChangeNotifier {
+  EditorController(this.engine, this.dir, this.project);
+
+  final Engine engine;
+
+  /// Folder of this project (project.mvproj + meta.json).
+  final Directory dir;
+  Json project;
+  bool canUndo = false;
+  bool canRedo = false;
+
+  /// Playhead in ms. Changes many times a second, so it has its own notifier.
+  final playhead = ValueNotifier<int>(0);
+  bool playing = false;
+  Ticker? _ticker;
+  int _playFrom = 0;
+  bool _musicOn = false;
+
+  Sel sel = Sel.none;
+  int? scene;
+  int? cell;
+  int? overlay;
+  int? lyric;
+
+  /// Waveform: loudness 0 – 255 per [peakMs].
+  List<int> peaks = const [];
+  int peakMs = 50;
+  String? _loadedMusic;
+
+  Timer? _saveTimer;
+  String? busy;
+
+  String get name => (_meta['name'] as String?) ?? '새 프로젝트';
+  Json _meta = {};
+
+  int get total => project.totalMs;
+
+  static Future<EditorController> open(Engine engine, Directory dir) async {
+    final file = File('${dir.path}/project.mvproj');
+    final reply = file.existsSync() ? await engine.call('open', {'path': file.path}) : await engine.call('get');
+    final c = EditorController(engine, dir, reply['project'] as Json);
+    final meta = File('${dir.path}/meta.json');
+    if (meta.existsSync()) c._meta = jsonDecode(meta.readAsStringSync()) as Json;
+    await c._afterAudioChange();
+    return c;
+  }
+
+  /// Sends an edit to the engine. Returns its `result`, or throws [EngineError].
+  Future<Object?> run(String op, [Map<String, Object?> args = const {}]) async {
+    final reply = await engine.call(op, args);
+    final p = reply['project'];
+    if (p is Json) {
+      final hadAudio = project.audioMedia()?['path'];
+      project = p;
+      if (reply.containsKey('can_undo')) {
+        canUndo = reply['can_undo'] as bool;
+        canRedo = reply['can_redo'] as bool;
+      } else if (args['history'] != false) {
+        canUndo = true;
+        canRedo = false;
+      }
+      _fixSelection();
+      if (playhead.value > total) playhead.value = total;
+      _scheduleSave();
+      notifyListeners();
+      if (project.audioMedia()?['path'] != hadAudio) await _afterAudioChange();
+    }
+    return reply['result'];
+  }
+
+  /// Runs [op] and shows its error instead of throwing.
+  Future<Object?> tryRun(String op, [Map<String, Object?> args = const {}, void Function(String)? onError]) async {
+    try {
+      return await run(op, args);
+    } on EngineError catch (e) {
+      onError?.call(e.message);
+      return null;
+    }
+  }
+
+  /// Marks the start of a continuous edit (slider, drag): one undo step for all of it.
+  Future<void> checkpoint() async {
+    await engine.call('checkpoint');
+    canUndo = true;
+    canRedo = false;
+  }
+
+  Future<void> undo() => run('undo');
+  Future<void> redo() => run('redo');
+
+  void setBusy(String? text) {
+    busy = text;
+    notifyListeners();
+  }
+
+  void _fixSelection() {
+    final n = project.scenes.length;
+    if (scene != null && scene! >= n) scene = n == 0 ? null : n - 1;
+    if (sel == Sel.scene && scene == null) sel = Sel.none;
+    if (sel == Sel.audio && project.audio == null) sel = Sel.none;
+    if (sel == Sel.overlay && project.overlayById(overlay) == null) sel = Sel.none;
+    if (sel == Sel.lyric && (lyric == null || lyric! >= project.lyrics.length)) sel = Sel.none;
+  }
+
+  void select(Sel what, {int? scene, int? cell, int? overlay, int? lyric}) {
+    sel = what;
+    if (scene != null) this.scene = scene;
+    this.cell = cell;
+    if (overlay != null) this.overlay = overlay;
+    if (lyric != null) this.lyric = lyric;
+    notifyListeners();
+  }
+
+  void deselect() => select(Sel.none);
+
+  Json? get selectedScene => sel == Sel.scene && scene != null && scene! < project.scenes.length ? project.scenes[scene!] : null;
+  Json? get selectedOverlay => sel == Sel.overlay ? project.overlayById(overlay) : null;
+
+  // ---- playback ----
+
+  void seek(int ms) {
+    playhead.value = ms.clamp(0, total);
+    if (playing) _restartMusic();
+  }
+
+  void togglePlay(TickerProvider vsync) => playing ? pause() : play(vsync);
+
+  void play(TickerProvider vsync) {
+    if (total == 0) return;
+    if (playhead.value >= total - 50) playhead.value = 0;
+    playing = true;
+    _playFrom = playhead.value;
+    _ticker?.dispose();
+    _ticker = vsync.createTicker((elapsed) {
+      final t = _playFrom + elapsed.inMilliseconds;
+      if (t >= total) {
+        playhead.value = total;
+        pause();
+        return;
+      }
+      playhead.value = t;
+      _syncMusic(t);
+    })
+      ..start();
+    _restartMusic();
+    notifyListeners();
+  }
+
+  void pause() {
+    playing = false;
+    _ticker?.dispose();
+    _ticker = null;
+    _musicOn = false;
+    Native.playerPause();
+    notifyListeners();
+  }
+
+  void _restartMusic() {
+    _musicOn = false;
+    Native.playerPause();
+    if (playing) {
+      _playFrom = playhead.value;
+      _ticker?.stop();
+      _ticker?.start();
+      _syncMusic(playhead.value);
+    }
+  }
+
+  /// Starts or stops the music as the playhead enters or leaves its range.
+  void _syncMusic(int t) {
+    final range = project.audioRange();
+    final a = project.audio;
+    if (range == null || a == null) return;
+    final inside = t >= range.$1 && t < range.$2;
+    if (inside && !_musicOn) {
+      _musicOn = true;
+      Native.playerPlay(t - range.$1 + (a['source_start_ms'] as int), (a['volume'] as num).toDouble());
+    } else if (!inside && _musicOn) {
+      _musicOn = false;
+      Native.playerPause();
+    }
+  }
+
+  Future<void> _afterAudioChange() async {
+    final m = project.audioMedia();
+    final path = m?['path'] as String?;
+    if (path == _loadedMusic) return;
+    _loadedMusic = path;
+    peaks = const [];
+    if (path == null) {
+      await Native.playerRelease();
+      notifyListeners();
+      return;
+    }
+    try {
+      await Native.playerLoad(path);
+    } catch (_) {
+      // Preview without sound; the export still decodes the file itself.
+    }
+    try {
+      final info = await engine.call('audio_info');
+      peaks = ((info['peaks'] as List?) ?? const []).cast<int>();
+      peakMs = (info['bucket_ms'] as int?) ?? 50;
+    } on EngineError {
+      peaks = const [];
+    }
+    notifyListeners();
+  }
+
+  // ---- saving ----
+
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 800), save);
+  }
+
+  Future<void> save() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    await engine.call('save', {'path': '${dir.path}/project.mvproj'});
+    _meta['updated'] = DateTime.now().millisecondsSinceEpoch;
+    _meta['scenes'] = project.scenes.length;
+    _meta['duration_ms'] = total;
+    _meta['thumb'] = project.scenes.isEmpty ? null : project.scenePicture(project.scenes.first);
+    _meta['aspect'] = [project.width, project.height];
+    File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(_meta));
+  }
+
+  Future<void> rename(String name) async {
+    _meta['name'] = name;
+    await save();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.dispose();
+    _saveTimer?.cancel();
+    Native.playerRelease();
+    playhead.dispose();
+    super.dispose();
+  }
+}

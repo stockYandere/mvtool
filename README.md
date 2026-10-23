@@ -27,6 +27,20 @@
 직접 받은 실행 파일에 ffmpeg가 없다면 [ffmpeg](https://www.gyan.dev/ffmpeg/builds/)의 `ffmpeg.exe`를 실행 파일과 같은 폴더에 두세요.
 (PATH에 있거나 `MVTOOL_FFMPEG` 환경 변수로 위치를 알려줘도 됩니다.) 음악 불러오기와 MP4 출력에 필요합니다.
 
+## 설치 (Android)
+
+1. [Actions](../../actions) 또는 [Releases](../../releases)에서 `MVTool-android.apk`를 휴대폰으로 받습니다.
+2. 파일을 눌러 설치합니다. 처음이면 "출처를 알 수 없는 앱 설치"를 허용하라고 나옵니다.
+3. Android 10 이상, 64비트(arm64) 휴대폰에서 동작합니다. 새 버전 APK는 그대로 덮어 설치하면 프로젝트가 유지됩니다.
+
+휴대폰 앱 사용 흐름: **새 프로젝트 → 비율 선택 → 사진 고르기 → [음악] → [가사] (SRT 불러오기 또는 들으면서 탭) → [자동 맞춤] → [내보내기]**.
+만든 영상은 갤러리의 `Movies/MV Tool`에 저장됩니다.
+
+- 타임라인은 CapCut처럼 재생선이 가운데에 고정되어 있고, 좌우로 끌면 이동, 두 손가락으로 벌리면 확대됩니다.
+- 장면을 누르면 아래 도구가 장면용(분할·길이·배치·사진 교체·움직임·필터·전환·복제·삭제)으로 바뀝니다. 흰 손잡이를 끌면 길이가 바뀝니다.
+- 미리보기에서 사진 칸을 누르고 끌거나 두 손가락으로 벌리면 그 칸의 위치·확대가 바뀝니다. 글자·스티커도 끌어서 옮기고 벌려서 크기·회전을 바꿉니다.
+- 음악·가사·글자 블록도 타임라인에서 눌러 선택한 뒤 끌어서 옮기거나 손잡이로 길이를 바꿀 수 있습니다.
+
 ## 사용법
 
 1. **사진·음악·SRT 가사**를 창에 끌어다 놓습니다. (폴더도 가능, 파일명 순서 `1, 2, 10`, iPhone HEIC·AVIF·TIFF는 ffmpeg로 엽니다)
@@ -114,6 +128,8 @@ crates/
   mv-export   병렬 렌더링 → ffmpeg 파이프 → H.264/AAC MP4
   mv-cli      mvtool 명령줄 도구
   mv-app      편집기 (egui)
+  mv-mobile   Android 앱용 엔진: dart:ffi(JSON 명령·미리보기 프레임) + JNI(내보내기), symphonia로 음악 디코딩
+mobile/       Android 앱 (Flutter 화면 + Kotlin: 사진/음악 가져오기, 재생, MediaCodec 하드웨어 인코딩)
 ```
 
 - 장면에는 시작 시간이 없고 길이만 있습니다(자석 트랙). 그래서 순서를 바꾸거나 지워도 빈 틈이 생기지 않습니다.
@@ -129,6 +145,15 @@ cargo run --release -p mv-render --example bench -- 프로젝트.mvproj   # 렌�
 ```
 
 Linux 빌드에는 `libasound2-dev libxkbcommon-dev libgtk-3-dev`가 필요합니다.
+
+Android 앱 (Flutter 3.47, Android SDK + NDK 28, `cargo install cargo-ndk`, `rustup target add aarch64-linux-android`):
+
+```sh
+cd mobile
+flutter build apk --release --target-platform android-arm64   # Gradle이 Rust 엔진도 함께 빌드
+# 화면만 PC에서 확인: cargo build -p mv-mobile && flutter run -d linux
+#   (MV_TEST_IMAGES=a.jpg:b.jpg MV_TEST_AUDIO=song.mp3 MV_TEST_TEXT=가사.srt 로 선택 창 대신 파일 지정)
+```
 
 ## 다음 단계
 

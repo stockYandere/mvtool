@@ -1,0 +1,548 @@
+//! The editing session behind the app: the project, its undo history, decoded
+//! music and the preview renderer. The app talks to it in JSON commands.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use mv_core::{History, MediaKind, Project, Template, srt};
+use mv_media::AudioData;
+use mv_render::{ImageCache, Quality, Renderer};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tiny_skia::Pixmap;
+
+use crate::audio;
+
+/// Longest side preview pictures are kept at.
+const PREVIEW_SIDE: u32 = 1080;
+/// Pictures used this far around the previewed time stay loaded.
+const PREVIEW_WINDOW_MS: u64 = 6_000;
+
+/// Decoded music of the project's audio track.
+pub struct Song {
+    pub path: String,
+    pub data: AudioData,
+}
+
+#[derive(Default)]
+struct State {
+    project: Arc<Project>,
+    history: History,
+    song: Option<Arc<Song>>,
+}
+
+pub struct Engine {
+    state: Mutex<State>,
+    renderer: Renderer,
+    preview: ImageCache,
+}
+
+type Reply = Result<Value, String>;
+
+fn arg<T: DeserializeOwned>(cmd: &Value, key: &str) -> Result<T, String> {
+    let v = cmd.get(key).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(v).map_err(|e| format!("'{key}': {e}"))
+}
+
+fn opt<T: DeserializeOwned>(cmd: &Value, key: &str) -> Option<T> {
+    cmd.get(key).cloned().and_then(|v| serde_json::from_value(v).ok())
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Engine { state: Mutex::default(), renderer: Renderer::new(), preview: ImageCache::new(PREVIEW_SIDE) }
+    }
+}
+
+impl Engine {
+    pub fn project(&self) -> Arc<Project> {
+        self.state.lock().unwrap().project.clone()
+    }
+
+    /// The decoded music of the current audio track, decoding it on first use.
+    pub fn song(&self) -> Result<Option<Arc<Song>>, String> {
+        let project = self.project();
+        let Some((_, media)) = project.audio_track() else { return Ok(None) };
+        if let Some(s) = &self.state.lock().unwrap().song
+            && s.path == media.path
+        {
+            return Ok(Some(s.clone()));
+        }
+        let song = Arc::new(Song { path: media.path.clone(), data: audio::decode(Path::new(&media.path))? });
+        self.state.lock().unwrap().song = Some(song.clone());
+        Ok(Some(song))
+    }
+
+    /// Renders the frame at `t_ms` as `w`×`h` premultiplied RGBA.
+    pub fn render(&self, t_ms: u64, w: u32, h: u32) -> Pixmap {
+        let project = self.project();
+        let need = project.media_between(t_ms.saturating_sub(PREVIEW_WINDOW_MS), t_ms + PREVIEW_WINDOW_MS);
+        let now = project.media_between(t_ms.saturating_sub(1000), t_ms + 1000);
+        // Drop pictures far away, keep the rest; load only what this frame needs now.
+        self.preview.retain(&need);
+        self.preview.load(&project, &now);
+        self.renderer.frame(&project, &self.preview, t_ms, w, h, Quality::Fast)
+    }
+
+    /// Runs one JSON command. The reply has `project` when the project changed.
+    pub fn call(&self, cmd: &Value) -> Value {
+        match self.dispatch(cmd) {
+            Ok(v) => v,
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
+    fn edit(&self, cmd: &Value, f: impl FnOnce(&mut Project) -> Reply) -> Reply {
+        let mut st = self.state.lock().unwrap();
+        let before = (*st.project).clone();
+        let mut project = before.clone();
+        let result = f(&mut project)?;
+        let changed = project != before;
+        if changed {
+            if cmd.get("history").and_then(Value::as_bool) != Some(false) {
+                st.history.push(before);
+            }
+            st.project = Arc::new(project);
+        }
+        let mut reply = json!({ "result": result });
+        if changed {
+            reply["project"] = serde_json::to_value(&*st.project).unwrap_or(Value::Null);
+        }
+        Ok(reply)
+    }
+
+    fn whole(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        json!({ "project": &*st.project, "can_undo": st.history.can_undo(), "can_redo": st.history.can_redo() })
+    }
+
+    fn replace(&self, project: Project) {
+        let mut st = self.state.lock().unwrap();
+        st.project = Arc::new(project);
+        st.history.clear();
+        st.song = None;
+        self.preview.retain(&HashSet::new());
+    }
+
+    fn dispatch(&self, cmd: &Value) -> Reply {
+        let op = cmd.get("op").and_then(Value::as_str).unwrap_or_default();
+        match op {
+            "new" => {
+                let mut p = Project::new(arg(cmd, "width")?, arg(cmd, "height")?);
+                p.settings.default_scene_ms = 2500;
+                self.replace(p);
+                Ok(self.whole())
+            }
+            "open" => {
+                let path: String = arg(cmd, "path")?;
+                let p = mv_core::io::load(Path::new(&path)).map_err(|e| e.to_string())?;
+                self.replace(p);
+                let mut reply = self.whole();
+                let missing: Vec<String> = mv_core::io::missing_media(&self.project()).iter().map(|p| p.display().to_string()).collect();
+                reply["missing"] = json!(missing);
+                Ok(reply)
+            }
+            "save" => {
+                let path: String = arg(cmd, "path")?;
+                mv_core::io::save(&self.project(), Path::new(&path)).map_err(|e| e.to_string())?;
+                Ok(json!({}))
+            }
+            "get" => Ok(self.whole()),
+            "undo" | "redo" => {
+                let mut st = self.state.lock().unwrap();
+                let mut p = (*st.project).clone();
+                let done = if op == "undo" { st.history.undo(&mut p) } else { st.history.redo(&mut p) };
+                st.project = Arc::new(p);
+                drop(st);
+                let mut reply = self.whole();
+                reply["result"] = json!(done);
+                Ok(reply)
+            }
+            "checkpoint" => {
+                let mut st = self.state.lock().unwrap();
+                let before = (*st.project).clone();
+                st.history.push(before);
+                Ok(json!({}))
+            }
+            "audio_info" => {
+                let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
+                let peaks: Vec<u8> = song.data.peaks(50).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
+                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": 50 }))
+            }
+            "hit" => self.hit(cmd),
+            "overlay_rect" => {
+                let project = self.project();
+                let id: u32 = arg(cmd, "id")?;
+                let o = project.overlays.iter().find(|o| o.id == id).ok_or("no overlay")?;
+                if o.text.is_none() {
+                    self.preview.load(&project, &HashSet::from([o.media]));
+                }
+                let (w, h) = (project.settings.width as f32, project.settings.height as f32);
+                let r = self.renderer.overlay_bounds(&project, &self.preview, o, w, h);
+                Ok(json!({ "result": r.map(|r| [r.x / w, r.y / h, r.w / w, r.h / h]) }))
+            }
+            "cell_rects" => {
+                let project = self.project();
+                let index: usize = arg(cmd, "scene")?;
+                let scene = project.scenes.get(index).ok_or("no scene")?;
+                let (w, h) = (project.settings.width as f32, project.settings.height as f32);
+                let rects = Renderer::cell_rects(&project, scene, w, h);
+                Ok(json!({ "result": rects.iter().map(|r| [r.x / w, r.y / h, r.w / w, r.h / h]).collect::<Vec<_>>() }))
+            }
+            _ => self.mutate(op, cmd),
+        }
+    }
+
+    /// Which cell and overlay are under a point (fractions of the frame) at time `t`.
+    fn hit(&self, cmd: &Value) -> Reply {
+        let project = self.project();
+        let t: u64 = arg(cmd, "t")?;
+        let (x, y): (f32, f32) = (arg(cmd, "x")?, arg(cmd, "y")?);
+        let (w, h) = (project.settings.width as f32, project.settings.height as f32);
+        let overlay = project
+            .overlays
+            .iter()
+            .rev()
+            .filter(|o| o.start_ms <= t && t < o.end_ms)
+            .find(|o| {
+                if o.text.is_none() {
+                    self.preview.load(&project, &HashSet::from([o.media]));
+                }
+                self.renderer.overlay_bounds(&project, &self.preview, o, w, h).is_some_and(|r| r.contains(x * w, y * h))
+            })
+            .map(|o| o.id);
+        let (scene, cell) = match project.scene_at(t) {
+            Some((i, _)) => {
+                let rects = Renderer::cell_rects(&project, &project.scenes[i], w, h);
+                (Some(i), rects.iter().position(|r| r.contains(x * w, y * h)))
+            }
+            None => (None, None),
+        };
+        Ok(json!({ "result": { "scene": scene, "cell": cell, "overlay": overlay } }))
+    }
+
+    fn mutate(&self, op: &str, cmd: &Value) -> Reply {
+        match op {
+            "add_images" => {
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                let template: Template = opt(cmd, "template").unwrap_or_default();
+                self.edit(cmd, |p| {
+                    let at = opt::<usize>(cmd, "at").unwrap_or(p.scenes.len()).min(p.scenes.len());
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    let range = p.insert_images(at, &ids, template);
+                    Ok(json!([range.start, range.end]))
+                })
+            }
+            "set_cell_image" => {
+                let path: String = arg(cmd, "path")?;
+                let (index, cell): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);
+                self.edit(cmd, |p| {
+                    let id = p.add_media(&file_name(&path), &path, MediaKind::Image, None);
+                    p.set_cell_media(index, cell, id);
+                    Ok(Value::Null)
+                })
+            }
+            "set_audio" => {
+                let path: String = arg(cmd, "path")?;
+                let name: String = opt(cmd, "name").unwrap_or_else(|| file_name(&path));
+                let data = audio::decode(Path::new(&path))?;
+                let duration = data.duration_ms();
+                let beat = mv_media::detect_bpm(&data);
+                let reply = self.edit(cmd, |p| {
+                    let first = p.audio.is_none();
+                    if let Some(old) = p.audio.take() {
+                        p.remove_media(old.media);
+                    }
+                    let id = p.add_media(&name, &path, MediaKind::Audio, Some(duration));
+                    p.set_audio(id);
+                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
+                    // First song: the pictures follow it right away.
+                    if first {
+                        p.fit_to_audio();
+                    }
+                    Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
+                })?;
+                self.state.lock().unwrap().song = Some(Arc::new(Song { path, data }));
+                Ok(reply)
+            }
+            "remove_audio" => self.edit(cmd, |p| {
+                if let Some(a) = p.audio.take() {
+                    p.remove_media(a.media);
+                }
+                p.beat = None;
+                Ok(Value::Null)
+            }),
+            "detect_beat" => {
+                let Some(song) = self.song()? else { return Err("음악을 먼저 넣어 주세요".into()) };
+                let beat = mv_media::detect_bpm(&song.data);
+                self.edit(cmd, |p| {
+                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
+                    Ok(json!(beat.map(|b| b.0)))
+                })
+            }
+            "import_srt" => {
+                let path: String = arg(cmd, "path")?;
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let lyrics = srt::parse_srt(&mv_media::decode_text(&bytes)).map_err(|e| e.to_string())?;
+                self.edit(cmd, |p| {
+                    p.lyrics = lyrics;
+                    Ok(json!(p.lyrics.len()))
+                })
+            }
+            "lyrics_from_taps" => {
+                let lines: Vec<String> = arg(cmd, "lines")?;
+                let taps: Vec<u64> = arg(cmd, "taps")?;
+                self.edit(cmd, |p| {
+                    let last = p.audio_range().map_or(p.total_ms(), |(_, e)| e);
+                    p.lyrics = mv_core::lyrics_from_taps(&lines, &taps, last);
+                    Ok(json!(p.lyrics.len()))
+                })
+            }
+            "set_lyrics" => {
+                let lyrics: Vec<mv_core::Lyric> = arg(cmd, "lyrics")?;
+                self.edit(cmd, |p| {
+                    p.lyrics = lyrics;
+                    p.lyrics.sort_by_key(|l| (l.start_ms, l.end_ms));
+                    Ok(Value::Null)
+                })
+            }
+            "fit_audio" => self.edit(cmd, |p| Ok(json!(p.fit_to_audio()))),
+            "sync_lyrics" => {
+                let first: usize = opt(cmd, "first").unwrap_or(0);
+                self.edit(cmd, |p| {
+                    let r = p.sync_to_lyrics(first);
+                    Ok(json!({ "synced": r.synced, "lyrics_left": r.lyrics_left, "scenes_left": r.scenes_left }))
+                })
+            }
+            "sync_beats" => {
+                let per: u32 = opt(cmd, "per").unwrap_or(4);
+                self.edit(cmd, |p| Ok(json!(p.sync_to_beats(per))))
+            }
+            "regroup" => {
+                let template: Template = arg(cmd, "template")?;
+                self.edit(cmd, |p| {
+                    p.regroup(template);
+                    p.fit_to_audio();
+                    Ok(Value::Null)
+                })
+            }
+            "spread" => {
+                let total: u64 = arg(cmd, "total_ms")?;
+                self.edit(cmd, |p| {
+                    p.spread_evenly(total);
+                    Ok(Value::Null)
+                })
+            }
+            "remove_scenes" => {
+                let indices: Vec<usize> = arg(cmd, "indices")?;
+                self.edit(cmd, |p| {
+                    p.remove_scenes(&indices);
+                    Ok(Value::Null)
+                })
+            }
+            "move_scene" => {
+                let (from, to): (usize, usize) = (arg(cmd, "from")?, arg(cmd, "to")?);
+                self.edit(cmd, |p| {
+                    p.move_scene(from, to);
+                    Ok(Value::Null)
+                })
+            }
+            "duplicate" => {
+                let index: usize = arg(cmd, "index")?;
+                self.edit(cmd, |p| Ok(json!(p.duplicate_scene(index))))
+            }
+            "split" => {
+                let t: u64 = arg(cmd, "t")?;
+                self.edit(cmd, |p| Ok(json!(p.split_at(t))))
+            }
+            "set_duration" => {
+                let (index, ms): (usize, u64) = (arg(cmd, "index")?, arg(cmd, "ms")?);
+                self.edit(cmd, |p| {
+                    p.set_scene_duration(index, ms);
+                    Ok(Value::Null)
+                })
+            }
+            "set_template" => {
+                let (index, template): (usize, Template) = (arg(cmd, "index")?, arg(cmd, "template")?);
+                self.edit(cmd, |p| {
+                    p.set_template(index, template);
+                    Ok(Value::Null)
+                })
+            }
+            "fill_from_next" => {
+                let index: usize = arg(cmd, "index")?;
+                self.edit(cmd, |p| Ok(json!(p.fill_from_next(index))))
+            }
+            "set_scene" => {
+                let index: usize = arg(cmd, "index")?;
+                let mut scene: mv_core::Scene = arg(cmd, "scene")?;
+                self.edit(cmd, |p| {
+                    let old = p.scenes.get_mut(index).ok_or("no scene")?;
+                    scene.id = old.id;
+                    scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                    *old = scene;
+                    Ok(Value::Null)
+                })
+            }
+            "set_all_transitions" => {
+                let t: mv_core::Transition = arg(cmd, "transition")?;
+                self.edit(cmd, |p| {
+                    p.set_all_transitions(t);
+                    Ok(Value::Null)
+                })
+            }
+            "set_all_looks" => {
+                let look: mv_core::Look = arg(cmd, "look")?;
+                self.edit(cmd, |p| {
+                    p.settings.look = look;
+                    for s in &mut p.scenes {
+                        s.look = None;
+                    }
+                    Ok(Value::Null)
+                })
+            }
+            "set_settings" => {
+                let settings: mv_core::Settings = arg(cmd, "settings")?;
+                self.edit(cmd, |p| {
+                    p.settings = settings;
+                    Ok(Value::Null)
+                })
+            }
+            "set_audio_track" => {
+                let track: mv_core::AudioTrack = arg(cmd, "track")?;
+                self.edit(cmd, |p| {
+                    let a = p.audio.as_mut().ok_or("no audio")?;
+                    *a = mv_core::AudioTrack { media: a.media, ..track };
+                    Ok(Value::Null)
+                })
+            }
+            "set_subtitle" => {
+                let style: mv_core::SubtitleStyle = arg(cmd, "style")?;
+                self.edit(cmd, |p| {
+                    p.subtitle = style;
+                    Ok(Value::Null)
+                })
+            }
+            "add_text" => {
+                let text: String = arg(cmd, "text")?;
+                let (start, dur): (u64, u64) = (arg(cmd, "start")?, opt(cmd, "duration").unwrap_or(3000));
+                self.edit(cmd, |p| Ok(json!(p.add_text_overlay(&text, start, dur))))
+            }
+            "add_sticker" => {
+                let path: String = arg(cmd, "path")?;
+                let (start, dur): (u64, u64) = (arg(cmd, "start")?, opt(cmd, "duration").unwrap_or(4000));
+                self.edit(cmd, |p| {
+                    let id = p.add_media(&file_name(&path), &path, MediaKind::Image, None);
+                    Ok(json!(p.add_overlay(id, start, dur)))
+                })
+            }
+            "set_overlay" => {
+                let o: mv_core::Overlay = arg(cmd, "overlay")?;
+                self.edit(cmd, |p| {
+                    let i = p.overlay_index(o.id).ok_or("no overlay")?;
+                    p.overlays[i] = o;
+                    Ok(Value::Null)
+                })
+            }
+            "remove_overlay" => {
+                let id: u32 = arg(cmd, "id")?;
+                self.edit(cmd, |p| {
+                    p.overlays.retain(|o| o.id != id);
+                    Ok(Value::Null)
+                })
+            }
+            "overlay_to_front" => {
+                let id: u32 = arg(cmd, "id")?;
+                self.edit(cmd, |p| {
+                    let i = p.overlay_index(id).ok_or("no overlay")?;
+                    let o = p.overlays.remove(i);
+                    p.overlays.push(o);
+                    Ok(Value::Null)
+                })
+            }
+            _ => Err(format!("unknown command '{op}'")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(e: &Engine, cmd: Value) -> Value {
+        let r = e.call(&cmd);
+        assert!(r.get("error").is_none(), "{cmd}: {r}");
+        r
+    }
+
+    #[test]
+    fn edits_undo_and_report_changes() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        let r = run(&e, json!({ "op": "add_images", "paths": ["/x/a.jpg", "/x/b.jpg", "/x/c.jpg"] }));
+        assert_eq!(r["result"], json!([0, 3]));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 3);
+        assert_eq!(r["project"]["media"][0]["name"], "a.jpg");
+
+        let r = run(&e, json!({ "op": "split", "t": 1000 }));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 4);
+        // No change → no project in the reply and no undo step.
+        let r = run(&e, json!({ "op": "move_scene", "from": 1, "to": 1 }));
+        assert!(r.get("project").is_none());
+
+        let r = run(&e, json!({ "op": "undo" }));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 3);
+        assert_eq!(r["can_redo"], true);
+        let r = run(&e, json!({ "op": "redo" }));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 4);
+
+        // Slider-style edits skip history after one checkpoint.
+        run(&e, json!({ "op": "checkpoint" }));
+        let mut scene = e.project().scenes[0].clone();
+        for ms in [900, 1200, 1500] {
+            scene.duration_ms = ms;
+            run(&e, json!({ "op": "set_scene", "index": 0, "scene": scene, "history": false }));
+        }
+        assert_eq!(e.project().scenes[0].duration_ms, 1500);
+        run(&e, json!({ "op": "undo" }));
+        assert_eq!(e.project().scenes[0].duration_ms, 1000, "one undo reverts the whole drag");
+
+        let r = e.call(&json!({ "op": "nope" }));
+        assert!(r["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn hit_finds_cells_and_text() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1000, "height": 1000 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg", "/b.jpg"], "template": "Columns2" }));
+        let r = run(&e, json!({ "op": "hit", "t": 100, "x": 0.75, "y": 0.5 }));
+        assert_eq!(r["result"]["scene"], 0);
+        assert_eq!(r["result"]["cell"], 1);
+        let id = run(&e, json!({ "op": "add_text", "text": "안녕", "start": 0 }))["result"].clone();
+        let o = &e.project().overlays[0];
+        let r = run(&e, json!({ "op": "hit", "t": 500, "x": o.x, "y": o.y - 0.03 }));
+        assert_eq!(r["result"]["overlay"], id);
+    }
+
+    #[test]
+    fn renders_preview_frames() {
+        let dir = std::env::temp_dir().join("mv-mobile-render-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("red.png");
+        let mut p = Pixmap::new(40, 30).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        p.save_png(&img).unwrap();
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 400, "height": 300 }));
+        run(&e, json!({ "op": "add_images", "paths": [img.to_string_lossy()] }));
+        let frame = e.render(1000, 80, 60);
+        let c = frame.pixel(40, 30).unwrap();
+        assert_eq!((c.red(), c.green(), c.blue()), (255, 0, 0));
+    }
+}
