@@ -217,39 +217,54 @@ class _PreviewState extends State<Preview> {
     return Center(
       child: AspectRatio(
         aspectRatio: p.width / p.height,
-        child: LayoutBuilder(builder: (context, box) {
-          final size = box.biggest;
-          final dpr = MediaQuery.devicePixelRatioOf(context);
-          if (size != _size || dpr != _dpr) {
-            _size = size;
-            _dpr = dpr;
-            WidgetsBinding.instance.addPostFrameCallback((_) => _request());
-          }
-          final cellRect = _cellRect();
-          return GestureDetector(
-            onTapUp: (d) => _tap(d.localPosition),
-            onScaleStart: _scaleStart,
-            onScaleUpdate: _scaleUpdate,
-            onScaleEnd: _scaleEnd,
-            child: Stack(fit: StackFit.expand, children: [
-              const ColoredBox(color: Colors.black),
-              if (_image != null) RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
-              if (p.scenes.isEmpty)
-                const Center(child: Text('아래 [사진] 버튼으로\n사진을 넣어 주세요', textAlign: TextAlign.center, style: TextStyle(color: Colors.white54))),
-              if (cellRect != null && !c.playing) _box(cellRect, size, Colors.white),
-              if (_overlayRect != null && !c.playing && _overlayVisible()) _box(_overlayRect!, size, const Color(0xFFFFD54F)),
-            ]),
-          );
-        }),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final size = box.biggest;
+            final dpr = MediaQuery.devicePixelRatioOf(context);
+            if (size != _size || dpr != _dpr) {
+              _size = size;
+              _dpr = dpr;
+              WidgetsBinding.instance.addPostFrameCallback((_) => _request());
+            }
+            final cellRect = _cellRect();
+            return GestureDetector(
+              onTapUp: (d) => _tap(d.localPosition),
+              onScaleStart: _scaleStart,
+              onScaleUpdate: _scaleUpdate,
+              onScaleEnd: _scaleEnd,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const ColoredBox(color: Colors.black),
+                  if (_image != null) RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
+                  if (p.scenes.isEmpty)
+                    const Center(
+                      child: Text(
+                        '아래 [사진] 버튼으로\n사진을 넣어 주세요',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white54),
+                      ),
+                    ),
+                  if (cellRect != null && !c.playing) _box(cellRect, size, Colors.white),
+                  if (_overlayRect != null && !c.playing && _overlayVisible()) _box(_overlayRect!, size, const Color(0xFFFFD54F)),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
   Widget _box(List<double> r, Size size, Color color) => Positioned(
-        left: r[0] * size.width,
-        top: r[1] * size.height,
-        width: r[2] * size.width,
-        height: r[3] * size.height,
-        child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: color, width: 2)))),
-      );
+    left: r[0] * size.width,
+    top: r[1] * size.height,
+    width: r[2] * size.width,
+    height: r[3] * size.height,
+    child: IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(border: Border.all(color: color, width: 2)),
+      ),
+    ),
+  );
 }

@@ -61,7 +61,10 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
       child: Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
-          title: GestureDetector(onTap: _rename, child: Text(c.name, style: const TextStyle(fontSize: 16))),
+          title: GestureDetector(
+            onTap: _rename,
+            child: Text(c.name, style: const TextStyle(fontSize: 16)),
+          ),
           actions: [
             IconButton(tooltip: '실행 취소', onPressed: c.canUndo ? c.undo : null, icon: const Icon(Icons.undo)),
             IconButton(tooltip: '다시 실행', onPressed: c.canRedo ? c.redo : null, icon: const Icon(Icons.redo)),
@@ -80,35 +83,51 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
             ),
           ],
         ),
-        body: Stack(children: [
-          Column(children: [
-            Expanded(flex: 11, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Preview(c: c))),
-            _PlayBar(c: c, vsync: this),
-            Expanded(flex: 8, child: Timeline(c: c, onAddPhotos: tools.addPhotos)),
-            ToolBar(tools: tools),
-          ]),
-          if (c.busy != null)
-            Positioned.fill(
-              child: ColoredBox(
-                color: Colors.black54,
-                child: Center(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        const CircularProgressIndicator(),
-                        const SizedBox(height: 16),
-                        StreamBuilder<(int, int)>(
-                          stream: Native.importProgress,
-                          builder: (context, snap) => Text(snap.hasData ? '${c.busy} ${snap.data!.$1}/${snap.data!.$2}' : c.busy!),
+        body: Stack(
+          children: [
+            Column(
+              children: [
+                Expanded(
+                  flex: 11,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Preview(c: c),
+                  ),
+                ),
+                _PlayBar(c: c, vsync: this),
+                Expanded(
+                  flex: 8,
+                  child: Timeline(c: c, onAddPhotos: tools.addPhotos),
+                ),
+                ToolBar(tools: tools),
+              ],
+            ),
+            if (c.busy != null)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: Center(
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            StreamBuilder<(int, int)>(
+                              stream: Native.importProgress,
+                              builder: (context, snap) => Text(snap.hasData ? '${c.busy} ${snap.data!.$1}/${snap.data!.$2}' : c.busy!),
+                            ),
+                          ],
                         ),
-                      ]),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ]),
+          ],
+        ),
       ),
     );
   }
@@ -123,29 +142,35 @@ class _PlayBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 44,
-      child: Row(children: [
-        const SizedBox(width: 16),
-        ValueListenableBuilder<int>(
-          valueListenable: c.playhead,
-          builder: (context, t, _) => Text.rich(
-            TextSpan(children: [
-              TextSpan(text: formatTime(t, tenths: true), style: const TextStyle(color: Colors.white)),
-              TextSpan(text: ' / ${formatTime(c.total)}', style: const TextStyle(color: Colors.white54)),
-            ]),
-            style: const TextStyle(fontSize: 13, fontFeatures: [FontFeature.tabularFigures()]),
+      child: Row(
+        children: [
+          const SizedBox(width: 16),
+          ValueListenableBuilder<int>(
+            valueListenable: c.playhead,
+            builder: (context, t, _) => Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: formatTime(t, tenths: true),
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  TextSpan(
+                    text: ' / ${formatTime(c.total)}',
+                    style: const TextStyle(color: Colors.white54),
+                  ),
+                ],
+              ),
+              style: const TextStyle(fontSize: 13, fontFeatures: [FontFeature.tabularFigures()]),
+            ),
           ),
-        ),
-        const Spacer(),
-        IconButton(
-          iconSize: 34,
-          onPressed: () => c.togglePlay(vsync),
-          icon: Icon(c.playing ? Icons.pause_circle_filled : Icons.play_circle_fill),
-        ),
-        const Spacer(),
-        IconButton(tooltip: '처음으로', onPressed: () => c.seek(0), icon: const Icon(Icons.skip_previous)),
-        IconButton(tooltip: '끝으로', onPressed: () => c.seek(c.total), icon: const Icon(Icons.skip_next)),
-        const SizedBox(width: 6),
-      ]),
+          const Spacer(),
+          IconButton(iconSize: 34, onPressed: () => c.togglePlay(vsync), icon: Icon(c.playing ? Icons.pause_circle_filled : Icons.play_circle_fill)),
+          const Spacer(),
+          IconButton(tooltip: '처음으로', onPressed: () => c.seek(0), icon: const Icon(Icons.skip_previous)),
+          IconButton(tooltip: '끝으로', onPressed: () => c.seek(c.total), icon: const Icon(Icons.skip_next)),
+          const SizedBox(width: 6),
+        ],
+      ),
     );
   }
 }

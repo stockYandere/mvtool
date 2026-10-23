@@ -235,52 +235,52 @@ class _TimelineState extends State<Timeline> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, box) {
-      _width = box.maxWidth;
-      final lanes = _overlayLanes();
-      final laneCount = lanes.isEmpty ? 1 : lanes.reduce(math.max) + 1;
-      final height = _overlaysTop + laneCount * _laneH + 8;
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (d) => _tap(d.localPosition),
-        onScaleStart: _start,
-        onScaleUpdate: _update,
-        onScaleEnd: (_) => _mode = _Mode.none,
-        child: SingleChildScrollView(
-          physics: const NeverScrollableScrollPhysics(),
-          child: SizedBox(
-            height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
-            child: Stack(children: [
-              Positioned.fill(
-                child: CustomPaint(
-                  painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, Thumbs.instance])),
-                ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        _width = box.maxWidth;
+        final lanes = _overlayLanes();
+        final laneCount = lanes.isEmpty ? 1 : lanes.reduce(math.max) + 1;
+        final height = _overlaysTop + laneCount * _laneH + 8;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (d) => _tap(d.localPosition),
+          onScaleStart: _start,
+          onScaleUpdate: _update,
+          onScaleEnd: (_) => _mode = _Mode.none,
+          child: SingleChildScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            child: SizedBox(
+              height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
+              child: Stack(
+                children: [
+                  Positioned.fill(child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, Thumbs.instance])))),
+                  // Add photos at the end of the track, like CapCut's "+".
+                  ValueListenableBuilder<int>(
+                    valueListenable: c.playhead,
+                    builder: (context, t, _) {
+                      final x = _x(c.project.totalMs) + 8;
+                      return Positioned(
+                        left: x.clamp(_width / 2 + 8, _width - 52),
+                        top: _scenesTop + (_sceneH - 44) / 2,
+                        child: Material(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          child: InkWell(
+                            onTap: widget.onAddPhotos,
+                            borderRadius: BorderRadius.circular(8),
+                            child: const SizedBox(width: 44, height: 44, child: Icon(Icons.add, color: Colors.black)),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
-              // Add photos at the end of the track, like CapCut's "+".
-              ValueListenableBuilder<int>(
-                valueListenable: c.playhead,
-                builder: (context, t, _) {
-                  final x = _x(c.project.totalMs) + 8;
-                  return Positioned(
-                    left: x.clamp(_width / 2 + 8, _width - 52),
-                    top: _scenesTop + (_sceneH - 44) / 2,
-                    child: Material(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      child: InkWell(
-                        onTap: widget.onAddPhotos,
-                        borderRadius: BorderRadius.circular(8),
-                        child: const SizedBox(width: 44, height: 44, child: Icon(Icons.add, color: Colors.black)),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ]),
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }
 
@@ -293,7 +293,10 @@ class _TimelinePainter extends CustomPainter {
 
   void _label(Canvas canvas, String text, Offset at, {double size = 11, Color color = Colors.white, double? maxWidth, bool bold = false}) {
     final tp = TextPainter(
-      text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: bold ? FontWeight.w600 : null)),
+      text: TextSpan(
+        text: text,
+        style: TextStyle(fontSize: size, color: color, fontWeight: bold ? FontWeight.w600 : null),
+      ),
       textDirection: TextDirection.ltr,
       maxLines: 1,
       ellipsis: '…',
@@ -304,17 +307,24 @@ class _TimelinePainter extends CustomPainter {
   void _handles(Canvas canvas, Rect r) {
     final paint = Paint()..color = Colors.white;
     final rr = RRect.fromRectAndRadius(r, const Radius.circular(6));
-    canvas.drawRRect(rr, Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5);
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
     for (final x in [r.left, r.right - _handle]) {
       final h = RRect.fromRectAndRadius(Rect.fromLTWH(x, r.top, _handle, r.height), const Radius.circular(5));
       canvas.drawRRect(h, paint);
       final mid = x + _handle / 2;
-      canvas.drawLine(Offset(mid, r.center.dy - 7), Offset(mid, r.center.dy + 7), Paint()
-        ..color = Colors.black54
-        ..strokeWidth = 2);
+      canvas.drawLine(
+        Offset(mid, r.center.dy - 7),
+        Offset(mid, r.center.dy + 7),
+        Paint()
+          ..color = Colors.black54
+          ..strokeWidth = 2,
+      );
     }
   }
 
@@ -370,17 +380,26 @@ class _TimelinePainter extends CustomPainter {
         canvas.drawRect(Rect.fromLTWH(r.left, r.bottom - 16, r.width, 16), Paint()..color = Colors.black54);
         final tmpl = scene['template'] as String;
         final inset = c.sel == Sel.scene && c.scene == i ? _handle + 4 : 4.0;
-        _label(canvas, '${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}', Offset(r.left + inset, r.bottom - 15),
-            size: 10, maxWidth: math.max(4, r.width - inset * 2));
+        _label(
+          canvas,
+          '${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}',
+          Offset(r.left + inset, r.bottom - 15),
+          size: 10,
+          maxWidth: math.max(4, r.width - inset * 2),
+        );
       }
       canvas.restore();
       final tr = (scene['transition'] as Json?)?['kind'];
       if (i > 0 && tr != null && tr != 'None') {
         final cx = r.left - 1;
         canvas.drawCircle(Offset(cx, r.center.dy), 7, Paint()..color = Colors.white);
-        canvas.drawLine(Offset(cx - 3, r.center.dy), Offset(cx + 3, r.center.dy), Paint()
-          ..color = Colors.black
-          ..strokeWidth = 1.5);
+        canvas.drawLine(
+          Offset(cx - 3, r.center.dy),
+          Offset(cx + 3, r.center.dy),
+          Paint()
+            ..color = Colors.black
+            ..strokeWidth = 1.5,
+        );
       }
       if (c.sel == Sel.scene && c.scene == i) _handles(canvas, r);
     }
@@ -413,10 +432,13 @@ class _TimelinePainter extends CustomPainter {
       _label(canvas, '♪ ${p.audioMedia()?['name'] ?? ''}', Offset(math.max(r.left, 0) + 6, r.top + 2), size: 10, maxWidth: math.max(10, r.width - 12));
       canvas.restore();
       if (c.sel == Sel.audio) {
-        canvas.drawRRect(rr, Paint()
-          ..color = Colors.white
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5);
+        canvas.drawRRect(
+          rr,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.5,
+        );
       }
     } else {
       _label(canvas, '♪ 음악 없음', Offset(w / 2 + 8, audioTop + 12), size: 11, color: Colors.white30);
@@ -451,9 +473,13 @@ class _TimelinePainter extends CustomPainter {
 
     // Playhead.
     final mid = w / 2;
-    canvas.drawLine(Offset(mid, 0), Offset(mid, size.height), Paint()
-      ..color = Colors.white
-      ..strokeWidth = 2);
+    canvas.drawLine(
+      Offset(mid, 0),
+      Offset(mid, size.height),
+      Paint()
+        ..color = Colors.white
+        ..strokeWidth = 2,
+    );
     canvas.drawCircle(Offset(mid, 3), 4, Paint()..color = Colors.white);
   }
 

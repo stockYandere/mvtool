@@ -156,8 +156,7 @@ class EditorController extends ChangeNotifier {
       }
       playhead.value = t;
       _syncMusic(t);
-    })
-      ..start();
+    })..start();
     _restartMusic();
     notifyListeners();
   }

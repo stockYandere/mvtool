@@ -15,17 +15,7 @@ const templates = <String, String>{
   'Grid6': '6칸',
 };
 
-const templateCells = <String, int>{
-  'Single': 1,
-  'Columns2': 2,
-  'Rows2': 2,
-  'Columns3': 3,
-  'Rows3': 3,
-  'BigLeft3': 3,
-  'BigTop3': 3,
-  'Grid4': 4,
-  'Grid6': 6,
-};
+const templateCells = <String, int>{'Single': 1, 'Columns2': 2, 'Rows2': 2, 'Columns3': 3, 'Rows3': 3, 'BigLeft3': 3, 'BigTop3': 3, 'Grid4': 4, 'Grid6': 6};
 
 /// Normalized cell rectangles `[x, y, w, h]` of a template (divider at [ratio]).
 List<List<double>> templateRects(String t, [double ratio = 0.5]) {
@@ -43,9 +33,13 @@ List<List<double>> templateRects(String t, [double ratio = 0.5]) {
         [0, r, 1, 1 - r],
       ];
     case 'Columns3':
-      return [for (var i = 0; i < 3; i++) [i * third, 0, third, 1]];
+      return [
+        for (var i = 0; i < 3; i++) [i * third, 0, third, 1],
+      ];
     case 'Rows3':
-      return [for (var i = 0; i < 3; i++) [0, i * third, 1, third]];
+      return [
+        for (var i = 0; i < 3; i++) [0, i * third, 1, third],
+      ];
     case 'BigLeft3':
       return [
         [0, 0, 0.6, 1],
@@ -66,7 +60,9 @@ List<List<double>> templateRects(String t, [double ratio = 0.5]) {
         [r, 0.5, 1 - r, 0.5],
       ];
     case 'Grid6':
-      return [for (var i = 0; i < 6; i++) [(i % 3) * third, (i ~/ 3) * 0.5, third, 0.5]];
+      return [
+        for (var i = 0; i < 6; i++) [(i % 3) * third, (i ~/ 3) * 0.5, third, 0.5],
+      ];
     default:
       return [
         [0, 0, 1, 1],
@@ -85,40 +81,13 @@ const motions = <String, String>{
   'PanDown': '아래로',
 };
 
-const transitions = <String, String>{
-  'None': '없음',
-  'Crossfade': '디졸브',
-  'FadeBlack': '검은 화면',
-  'SlideLeft': '왼쪽 밀기',
-  'SlideUp': '위로 밀기',
-};
+const transitions = <String, String>{'None': '없음', 'Crossfade': '디졸브', 'FadeBlack': '검은 화면', 'SlideLeft': '왼쪽 밀기', 'SlideUp': '위로 밀기'};
 
-const filters = <String, String>{
-  'None': '원본',
-  'Mono': '흑백',
-  'Vintage': '빈티지',
-  'Warm': '따뜻하게',
-  'Cool': '차갑게',
-  'Vivid': '선명하게',
-  'Faded': '바랜',
-  'Film': '필름',
-};
+const filters = <String, String>{'None': '원본', 'Mono': '흑백', 'Vintage': '빈티지', 'Warm': '따뜻하게', 'Cool': '차갑게', 'Vivid': '선명하게', 'Faded': '바랜', 'Film': '필름'};
 
-const textAnims = <String, String>{
-  'None': '없음',
-  'Fade': '서서히',
-  'Pop': '톡',
-  'Rise': '떠오르기',
-  'Typewriter': '타자기',
-};
+const textAnims = <String, String>{'None': '없음', 'Fade': '서서히', 'Pop': '톡', 'Rise': '떠오르기', 'Typewriter': '타자기'};
 
-const aspects = <(String, int, int)>[
-  ('9:16', 1080, 1920),
-  ('16:9', 1920, 1080),
-  ('1:1', 1080, 1080),
-  ('4:5', 1080, 1350),
-  ('3:4', 1080, 1440),
-];
+const aspects = <(String, int, int)>[('9:16', 1080, 1920), ('16:9', 1920, 1080), ('1:1', 1080, 1080), ('4:5', 1080, 1350), ('3:4', 1080, 1440)];
 
 String formatTime(int ms, {bool tenths = false}) {
   final s = ms ~/ 1000;
@@ -204,7 +173,7 @@ extension ProjectJson on Json {
 Json copyJson(Json j) => _copy(j) as Json;
 
 Object? _copy(Object? v) => switch (v) {
-      Map m => {for (final e in m.entries) e.key as String: _copy(e.value)},
-      List l => [for (final x in l) _copy(x)],
-      _ => v,
-    };
+  Map m => {for (final e in m.entries) e.key as String: _copy(e.value)},
+  List l => [for (final x in l) _copy(x)],
+  _ => v,
+};

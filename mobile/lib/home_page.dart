@@ -76,7 +76,10 @@ class _HomePageState extends State<HomePage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('화면 비율', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('화면 비율', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+              ),
               Wrap(
                 spacing: 12,
                 runSpacing: 12,
@@ -87,20 +90,36 @@ class _HomePageState extends State<HomePage> {
                       borderRadius: BorderRadius.circular(10),
                       child: SizedBox(
                         width: 76,
-                        child: Column(children: [
-                          SizedBox(
-                            height: 64,
-                            child: Center(
-                              child: AspectRatio(
-                                aspectRatio: a.$2 / a.$3,
-                                child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white70, width: 2), borderRadius: BorderRadius.circular(4))),
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              height: 64,
+                              child: Center(
+                                child: AspectRatio(
+                                  aspectRatio: a.$2 / a.$3,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      border: Border.all(color: Colors.white70, width: 2),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(a.$1),
-                          Text(a.$2 > a.$3 ? '유튜브' : a.$2 == a.$3 ? '인스타 피드' : a.$2 * 16 == a.$3 * 9 ? '쇼츠·릴스' : '세로', style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                        ]),
+                            const SizedBox(height: 6),
+                            Text(a.$1),
+                            Text(
+                              a.$2 > a.$3
+                                  ? '유튜브'
+                                  : a.$2 == a.$3
+                                  ? '인스타 피드'
+                                  : a.$2 * 16 == a.$3 * 9
+                                  ? '쇼츠·릴스'
+                                  : '세로',
+                              style: const TextStyle(fontSize: 11, color: Colors.white54),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                 ],
@@ -125,11 +144,18 @@ class _HomePageState extends State<HomePage> {
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
-          ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
-          ListTile(leading: const Icon(Icons.delete_outline, color: Colors.redAccent), title: const Text('삭제'), onTap: () => Navigator.pop(context, 'delete')),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
+            ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('삭제'),
+              onTap: () => Navigator.pop(context, 'delete'),
+            ),
+          ],
+        ),
       ),
     );
     if (!mounted) return;
@@ -157,68 +183,90 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700))),
-      body: CustomScrollView(slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-            child: Material(
-              color: accent,
-              borderRadius: BorderRadius.circular(14),
-              child: InkWell(
+      appBar: AppBar(
+        title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+              child: Material(
+                color: accent,
                 borderRadius: BorderRadius.circular(14),
-                onTap: _create,
-                child: const SizedBox(
-                  height: 96,
-                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Icon(Icons.add_circle_outline, size: 30, color: Colors.white),
-                    SizedBox(width: 10),
-                    Text('새 프로젝트', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white)),
-                  ]),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: _create,
+                  child: const SizedBox(
+                    height: 96,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.add_circle_outline, size: 30, color: Colors.white),
+                        SizedBox(width: 10),
+                        Text(
+                          '새 프로젝트',
+                          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        if (_projects.isNotEmpty)
-          const SliverToBoxAdapter(
-            child: Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text('내 프로젝트', style: TextStyle(fontSize: 15, color: Colors.white70))),
-          ),
-        if (_projects.isEmpty)
-          const SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Text('사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다', textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, height: 1.6)),
+          if (_projects.isNotEmpty)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text('내 프로젝트', style: TextStyle(fontSize: 15, color: Colors.white70)),
+              ),
             ),
-          ),
-        SliverList.builder(
-          itemCount: _projects.length,
-          itemBuilder: (context, i) {
-            final p = _projects[i];
-            final thumb = p.meta['thumb'] as String?;
-            final ms = (p.meta['duration_ms'] as int?) ?? 0;
-            final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
-            return ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              leading: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: SizedBox(
-                  width: 56,
-                  height: 56,
-                  child: thumb != null && File(thumb).existsSync()
-                      ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
-                      : Container(color: panel, child: const Icon(Icons.movie_outlined, color: Colors.white38)),
+          if (_projects.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text(
+                  '사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white54, height: 1.6),
                 ),
               ),
-              title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
-                  style: const TextStyle(color: Colors.white54, fontSize: 12)),
-              trailing: IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p)),
-              onTap: () => _open(p.dir),
-            );
-          },
-        ),
-      ]),
+            ),
+          SliverList.builder(
+            itemCount: _projects.length,
+            itemBuilder: (context, i) {
+              final p = _projects[i];
+              final thumb = p.meta['thumb'] as String?;
+              final ms = (p.meta['duration_ms'] as int?) ?? 0;
+              final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
+              return ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: thumb != null && File(thumb).existsSync()
+                        ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
+                        : Container(
+                            color: panel,
+                            child: const Icon(Icons.movie_outlined, color: Colors.white38),
+                          ),
+                  ),
+                ),
+                title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(
+                  '${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+                trailing: IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p)),
+                onTap: () => _open(p.dir),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 }

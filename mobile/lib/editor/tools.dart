@@ -48,7 +48,10 @@ class Tools {
       if (picked.isEmpty) return;
       final wasEmpty = c.project.scenes.isEmpty;
       final at = _insertIndex();
-      final r = await _run('add_images', {'paths': [for (final p in picked) p.path], 'at': at});
+      final r = await _run('add_images', {
+        'paths': [for (final p in picked) p.path],
+        'at': at,
+      });
       if (r is List && wasEmpty && c.project.audio != null) await _run('fit_audio');
       if (r is List) {
         c.select(Sel.none);
@@ -114,60 +117,66 @@ class Tools {
     await showModalBottomSheet<void>(
       context: context,
       builder: (context) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const _SheetTitle('자동으로 맞추기'),
-          ListTile(
-            leading: const Icon(Icons.music_note),
-            title: const Text('음악 길이에 맞추기'),
-            subtitle: const Text('모든 사진을 같은 길이로 나눠 음악이 끝날 때 영상도 끝납니다'),
-            enabled: hasMusic,
-            onTap: () {
-              Navigator.pop(context);
-              _run('fit_audio');
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.lyrics_outlined),
-            title: const Text('가사에 맞추기'),
-            subtitle: Text(p.lyrics.isEmpty ? '먼저 [가사]에서 가사를 넣어 주세요' : '가사 한 줄마다 사진이 바뀝니다 (${p.lyrics.length}줄)'),
-            enabled: p.lyrics.isNotEmpty,
-            onTap: () async {
-              Navigator.pop(context);
-              final r = await _run('sync_lyrics') as Json?;
-              if (r != null && this.context.mounted) toast(this.context, _syncReport(r));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.graphic_eq),
-            title: Text(bpm == null ? '박자에 맞추기' : '박자에 맞추기 · $bpm BPM'),
-            subtitle: const Text('정해진 박자 수마다 사진이 바뀝니다'),
-            enabled: hasMusic && bpm != null,
-          ),
-          if (hasMusic && bpm != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(72, 0, 16, 12),
-              child: Wrap(spacing: 8, children: [
-                for (final n in [1, 2, 4, 8])
-                  ActionChip(
-                    label: Text('$n박자'),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _run('sync_beats', {'per': n});
-                    },
-                  ),
-              ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const _SheetTitle('자동으로 맞추기'),
+            ListTile(
+              leading: const Icon(Icons.music_note),
+              title: const Text('음악 길이에 맞추기'),
+              subtitle: const Text('모든 사진을 같은 길이로 나눠 음악이 끝날 때 영상도 끝납니다'),
+              enabled: hasMusic,
+              onTap: () {
+                Navigator.pop(context);
+                _run('fit_audio');
+              },
             ),
-          ListTile(
-            leading: const Icon(Icons.timer_outlined),
-            title: const Text('모든 사진 같은 길이로'),
-            onTap: () async {
-              Navigator.pop(context);
-              final s = await askText(this.context, '사진 한 장 길이 (초)', '2.5');
-              final v = double.tryParse(s ?? '');
-              if (v != null && v > 0) _run('spread', {'total_ms': (v * 1000 * c.project.scenes.length).round()});
-            },
-          ),
-        ]),
+            ListTile(
+              leading: const Icon(Icons.lyrics_outlined),
+              title: const Text('가사에 맞추기'),
+              subtitle: Text(p.lyrics.isEmpty ? '먼저 [가사]에서 가사를 넣어 주세요' : '가사 한 줄마다 사진이 바뀝니다 (${p.lyrics.length}줄)'),
+              enabled: p.lyrics.isNotEmpty,
+              onTap: () async {
+                Navigator.pop(context);
+                final r = await _run('sync_lyrics') as Json?;
+                if (r != null && this.context.mounted) toast(this.context, _syncReport(r));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: Text(bpm == null ? '박자에 맞추기' : '박자에 맞추기 · $bpm BPM'),
+              subtitle: const Text('정해진 박자 수마다 사진이 바뀝니다'),
+              enabled: hasMusic && bpm != null,
+            ),
+            if (hasMusic && bpm != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(72, 0, 16, 12),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final n in [1, 2, 4, 8])
+                      ActionChip(
+                        label: Text('$n박자'),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _run('sync_beats', {'per': n});
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ListTile(
+              leading: const Icon(Icons.timer_outlined),
+              title: const Text('모든 사진 같은 길이로'),
+              onTap: () async {
+                Navigator.pop(context);
+                final s = await askText(this.context, '사진 한 장 길이 (초)', '2.5');
+                final v = double.tryParse(s ?? '');
+                if (v != null && v > 0) _run('spread', {'total_ms': (v * 1000 * c.project.scenes.length).round()});
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -198,7 +207,10 @@ class Tools {
   Future<void> lookAll() => editLook(context, c, null);
 
   Future<void> frameSettings() async {
-    await showModalBottomSheet<void>(context: context, builder: (_) => _FrameSheet(c: c));
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => _FrameSheet(c: c),
+    );
   }
 
   // ---- selected scene ----
@@ -214,7 +226,7 @@ class Tools {
     final i = _scene;
     if (i == null) return;
     await _run('remove_scenes', {
-      'indices': [i]
+      'indices': [i],
     });
   }
 
@@ -292,24 +304,24 @@ class Tools {
   }
 
   Future<void> fitToggle() => _editScene((s) {
-        for (final cell in _cells(s)) {
-          cell['fit'] = cell['fit'] == 'Cover' ? 'Contain' : 'Cover';
-        }
-      });
+    for (final cell in _cells(s)) {
+      cell['fit'] = cell['fit'] == 'Cover' ? 'Contain' : 'Cover';
+    }
+  });
 
   Future<void> rotate() => _editScene((s) {
-        for (final cell in _cells(s)) {
-          cell['rotate'] = ((cell['rotate'] as int) + 1) % 4;
-        }
-      });
+    for (final cell in _cells(s)) {
+      cell['rotate'] = ((cell['rotate'] as int) + 1) % 4;
+    }
+  });
 
   Future<void> resetFraming() => _editScene((s) {
-        for (final cell in _cells(s)) {
-          cell['zoom'] = 1.0;
-          cell['pan_x'] = 0.0;
-          cell['pan_y'] = 0.0;
-        }
-      });
+    for (final cell in _cells(s)) {
+      cell['zoom'] = 1.0;
+      cell['pan_x'] = 0.0;
+      cell['pan_y'] = 0.0;
+    }
+  });
 
   Future<void> sceneTransition() async {
     final s = c.selectedScene;
@@ -341,7 +353,10 @@ class Tools {
     if (c.project.audio == null) return;
     await c.checkpoint();
     if (!context.mounted) return;
-    await showModalBottomSheet<void>(context: context, builder: (_) => _FadeSheet(c: c));
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => _FadeSheet(c: c),
+    );
   }
 
   Future<void> musicStart() async {
@@ -351,8 +366,9 @@ class Tools {
     final dur = ((m['duration_ms'] as int?) ?? 0) / 1000;
     await c.checkpoint();
     if (!context.mounted) return;
-    await showSliderSheet(context, '노래의 어디부터 쓸까요?', (a['source_start_ms'] as int) / 1000, 0, dur > 1 ? dur - 1 : 1, (v) => formatTime((v * 1000).round()),
-        (v) async {
+    await showSliderSheet(context, '노래의 어디부터 쓸까요?', (a['source_start_ms'] as int) / 1000, 0, dur > 1 ? dur - 1 : 1, (v) => formatTime((v * 1000).round()), (
+      v,
+    ) async {
       final t = copyJson(c.project.audio!)..['source_start_ms'] = (v * 1000).round();
       await _run('set_audio_track', {'track': t, 'history': false});
     });
@@ -401,10 +417,10 @@ class Tools {
   Future<void> overlayFlip() => _editOverlay((o) => o['flip'] = !(o['flip'] as bool));
 
   Future<void> overlayFromHere() => _editOverlay((o) {
-        final len = (o['end_ms'] as int) - (o['start_ms'] as int);
-        o['start_ms'] = c.playhead.value;
-        o['end_ms'] = c.playhead.value + len;
-      });
+    final len = (o['end_ms'] as int) - (o['start_ms'] as int);
+    o['start_ms'] = c.playhead.value;
+    o['end_ms'] = c.playhead.value + len;
+  });
 
   Future<void> overlayToEnd() => _editOverlay((o) => o['end_ms'] = c.project.totalMs);
 
@@ -459,7 +475,11 @@ class Tools {
   Future<void> subtitleStyle() async {
     await c.checkpoint();
     if (!context.mounted) return;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => SubtitleSheet(c: c));
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => SubtitleSheet(c: c),
+    );
   }
 
   List<ToolItem> items() {
@@ -544,37 +564,42 @@ class ToolBar extends StatelessWidget {
         top: false,
         child: SizedBox(
           height: 72,
-          child: Row(children: [
-            if (c.sel != Sel.none)
-              InkWell(
-                onTap: c.deselect,
-                child: const SizedBox(width: 48, child: Icon(Icons.keyboard_arrow_down, size: 28)),
-              ),
-            Expanded(
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                children: [
-                  for (final it in items)
-                    InkWell(
-                      onTap: it.enabled ? it.onTap : null,
-                      borderRadius: BorderRadius.circular(8),
-                      child: SizedBox(
-                        width: 66,
-                        child: Opacity(
-                          opacity: it.enabled ? 1 : 0.35,
-                          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            Icon(it.icon, size: 24),
-                            const SizedBox(height: 5),
-                            Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, overflow: TextOverflow.visible, softWrap: false),
-                          ]),
+          child: Row(
+            children: [
+              if (c.sel != Sel.none)
+                InkWell(
+                  onTap: c.deselect,
+                  child: const SizedBox(width: 48, child: Icon(Icons.keyboard_arrow_down, size: 28)),
+                ),
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  children: [
+                    for (final it in items)
+                      InkWell(
+                        onTap: it.enabled ? it.onTap : null,
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 66,
+                          child: Opacity(
+                            opacity: it.enabled ? 1 : 0.35,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(it.icon, size: 24),
+                                const SizedBox(height: 5),
+                                Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, overflow: TextOverflow.visible, softWrap: false),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ]),
+            ],
+          ),
         ),
       ),
     );
@@ -589,25 +614,34 @@ class _SheetTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-        child: Align(alignment: Alignment.centerLeft, child: Text(text, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
-      );
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Text(text, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+    ),
+  );
 }
 
 Future<String?> pickChoice(BuildContext context, String title, Map<String, String> options, String? current) {
   return showModalBottomSheet<String>(
     context: context,
     builder: (context) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        _SheetTitle(title),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final e in options.entries)
-              ChoiceChip(label: Text(e.value), selected: e.key == current, onSelected: (_) => Navigator.pop(context, e.key)),
-          ]),
-        ),
-      ]),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _SheetTitle(title),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final e in options.entries) ChoiceChip(label: Text(e.value), selected: e.key == current, onSelected: (_) => Navigator.pop(context, e.key)),
+              ],
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -616,23 +650,32 @@ Future<String?> pickTemplate(BuildContext context, String title) {
   return showModalBottomSheet<String>(
     context: context,
     builder: (context) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        _SheetTitle(title),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Wrap(spacing: 14, runSpacing: 14, children: [
-            for (final t in templates.keys)
-              InkWell(
-                onTap: () => Navigator.pop(context, t),
-                child: Column(children: [
-                  SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
-                  const SizedBox(height: 4),
-                  Text(templates[t]!, style: const TextStyle(fontSize: 11)),
-                ]),
-              ),
-          ]),
-        ),
-      ]),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _SheetTitle(title),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 14,
+              children: [
+                for (final t in templates.keys)
+                  InkWell(
+                    onTap: () => Navigator.pop(context, t),
+                    child: Column(
+                      children: [
+                        SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
+                        const SizedBox(height: 4),
+                        Text(templates[t]!, style: const TextStyle(fontSize: 11)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -666,29 +709,47 @@ Future<Json?> pickTransition(BuildContext context, Json current, String title) {
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, set) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          _SheetTitle(title),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final e in transitions.entries) ChoiceChip(label: Text(e.value), selected: e.key == kind, onSelected: (_) => set(() => kind = e.key)),
-            ]),
-          ),
-          if (kind != 'None')
-            Row(children: [
-              const SizedBox(width: 20),
-              const Text('길이'),
-              Expanded(child: Slider(value: ms, min: 100, max: 2000, divisions: 19, label: '${(ms / 1000).toStringAsFixed(1)}초', onChanged: (v) => set(() => ms = v))),
-              SizedBox(width: 44, child: Text('${(ms / 1000).toStringAsFixed(1)}초')),
-            ]),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton(onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}), child: const Text('적용')),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SheetTitle(title),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final e in transitions.entries) ChoiceChip(label: Text(e.value), selected: e.key == kind, onSelected: (_) => set(() => kind = e.key)),
+                ],
+              ),
             ),
-          ),
-        ]),
+            if (kind != 'None')
+              Row(
+                children: [
+                  const SizedBox(width: 20),
+                  const Text('길이'),
+                  Expanded(
+                    child: Slider(
+                      value: ms,
+                      min: 100,
+                      max: 2000,
+                      divisions: 19,
+                      label: '${(ms / 1000).toStringAsFixed(1)}초',
+                      onChanged: (v) => set(() => ms = v),
+                    ),
+                  ),
+                  SizedBox(width: 44, child: Text('${(ms / 1000).toStringAsFixed(1)}초')),
+                ],
+              ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}), child: const Text('적용')),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -711,13 +772,21 @@ Future<List<int>?> pickColor(BuildContext context) {
     builder: (context) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        child: Wrap(spacing: 14, runSpacing: 14, children: [
-          for (final c in _palette)
-            GestureDetector(
-              onTap: () => Navigator.pop(context, c),
-              child: CircleAvatar(radius: 20, backgroundColor: Colors.white24, child: CircleAvatar(radius: 17, backgroundColor: Color.fromARGB(c[3], c[0], c[1], c[2]))),
-            ),
-        ]),
+        child: Wrap(
+          spacing: 14,
+          runSpacing: 14,
+          children: [
+            for (final c in _palette)
+              GestureDetector(
+                onTap: () => Navigator.pop(context, c),
+                child: CircleAvatar(
+                  radius: 20,
+                  backgroundColor: Colors.white24,
+                  child: CircleAvatar(radius: 17, backgroundColor: Color.fromARGB(c[3], c[0], c[1], c[2])),
+                ),
+              ),
+          ],
+        ),
       ),
     ),
   );
@@ -754,30 +823,36 @@ Future<void> showSliderSheet(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, set) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          _SheetTitle('$title · ${format(v)}'),
-          Slider(
-            value: v,
-            min: min,
-            max: max,
-            onChanged: (x) {
-              set(() => v = x);
-              send(x);
-            },
-          ),
-          if (chips.isNotEmpty)
-            Wrap(spacing: 8, children: [
-              for (final x in chips)
-                ActionChip(
-                  label: Text(format(x)),
-                  onPressed: () {
-                    set(() => v = x.clamp(min, max));
-                    send(v);
-                  },
-                ),
-            ]),
-          const SizedBox(height: 16),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SheetTitle('$title · ${format(v)}'),
+            Slider(
+              value: v,
+              min: min,
+              max: max,
+              onChanged: (x) {
+                set(() => v = x);
+                send(x);
+              },
+            ),
+            if (chips.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final x in chips)
+                    ActionChip(
+                      label: Text(format(x)),
+                      onPressed: () {
+                        set(() => v = x.clamp(min, max));
+                        send(v);
+                      },
+                    ),
+                ],
+              ),
+            const SizedBox(height: 16),
+          ],
+        ),
       ),
     ),
   );
@@ -787,7 +862,11 @@ Future<void> showSliderSheet(
 Future<void> editLook(BuildContext context, EditorController c, int? scene) async {
   await c.checkpoint();
   if (!context.mounted) return;
-  await showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => _LookSheet(c: c, scene: scene));
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => _LookSheet(c: c, scene: scene),
+  );
 }
 
 class _LookSheet extends StatefulWidget {
@@ -836,53 +915,65 @@ class _LookSheetState extends State<_LookSheet> {
     _send();
   }
 
-  Widget _slider(String label, String key, double min, double max) => Row(children: [
-        SizedBox(width: 64, child: Text(label, style: const TextStyle(fontSize: 13))),
-        Expanded(child: Slider(value: (look[key] as num).toDouble().clamp(min, max), min: min, max: max, onChanged: (v) => _set(key, v))),
-      ]);
+  Widget _slider(String label, String key, double min, double max) => Row(
+    children: [
+      SizedBox(width: 64, child: Text(label, style: const TextStyle(fontSize: 13))),
+      Expanded(
+        child: Slider(value: (look[key] as num).toDouble().clamp(min, max), min: min, max: max, onChanged: (v) => _set(key, v)),
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 8, 12),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          _SheetTitle(widget.scene == null ? '필터 · 모든 장면' : '필터 · 이 장면'),
-          SizedBox(
-            height: 40,
-            child: ListView(scrollDirection: Axis.horizontal, children: [
-              for (final e in filters.entries)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(label: Text(e.value), selected: look['filter'] == e.key, onSelected: (_) => _set('filter', e.key)),
-                ),
-            ]),
-          ),
-          if (look['filter'] != 'None') _slider('강도', 'strength', 0, 1),
-          _slider('밝기', 'brightness', -1, 1),
-          _slider('대비', 'contrast', -1, 1),
-          _slider('채도', 'saturation', -1, 1),
-          _slider('색온도', 'warmth', -1, 1),
-          Row(children: [
-            TextButton(
-              onPressed: () {
-                setState(() => look = {...look, 'filter': 'None', 'strength': 1.0, 'brightness': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0});
-                _send();
-              },
-              child: const Text('초기화'),
-            ),
-            const Spacer(),
-            if (widget.scene != null)
-              TextButton(
-                onPressed: () async {
-                  await c.tryRun('set_all_looks', {'look': look, 'history': false});
-                  if (context.mounted) Navigator.pop(context);
-                },
-                child: const Text('모든 장면에 적용'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SheetTitle(widget.scene == null ? '필터 · 모든 장면' : '필터 · 이 장면'),
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final e in filters.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(label: Text(e.value), selected: look['filter'] == e.key, onSelected: (_) => _set('filter', e.key)),
+                    ),
+                ],
               ),
-            FilledButton(onPressed: () => Navigator.pop(context), child: const Text('완료')),
-          ]),
-        ]),
+            ),
+            if (look['filter'] != 'None') _slider('강도', 'strength', 0, 1),
+            _slider('밝기', 'brightness', -1, 1),
+            _slider('대비', 'contrast', -1, 1),
+            _slider('채도', 'saturation', -1, 1),
+            _slider('색온도', 'warmth', -1, 1),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () {
+                    setState(() => look = {...look, 'filter': 'None', 'strength': 1.0, 'brightness': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0});
+                    _send();
+                  },
+                  child: const Text('초기화'),
+                ),
+                const Spacer(),
+                if (widget.scene != null)
+                  TextButton(
+                    onPressed: () async {
+                      await c.tryRun('set_all_looks', {'look': look, 'history': false});
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                    child: const Text('모든 장면에 적용'),
+                  ),
+                FilledButton(onPressed: () => Navigator.pop(context), child: const Text('완료')),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -908,21 +999,23 @@ class _FadeSheetState extends State<_FadeSheet> {
   Widget build(BuildContext context) {
     Widget row(String label, String key) {
       final v = (track[key] as int) / 1000;
-      return Row(children: [
-        const SizedBox(width: 20),
-        SizedBox(width: 90, child: Text(label)),
-        Expanded(child: Slider(value: v.clamp(0, 10), min: 0, max: 10, divisions: 20, onChanged: (x) => _set(key, x))),
-        SizedBox(width: 48, child: Text('${v.toStringAsFixed(1)}초')),
-      ]);
+      return Row(
+        children: [
+          const SizedBox(width: 20),
+          SizedBox(width: 90, child: Text(label)),
+          Expanded(
+            child: Slider(value: v.clamp(0, 10), min: 0, max: 10, divisions: 20, onChanged: (x) => _set(key, x)),
+          ),
+          SizedBox(width: 48, child: Text('${v.toStringAsFixed(1)}초')),
+        ],
+      );
     }
 
     return SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const _SheetTitle('페이드'),
-        row('점점 크게', 'fade_in_ms'),
-        row('점점 작게', 'fade_out_ms'),
-        const SizedBox(height: 12),
-      ]),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [const _SheetTitle('페이드'), row('점점 크게', 'fade_in_ms'), row('점점 작게', 'fade_out_ms'), const SizedBox(height: 12)],
+      ),
     );
   }
 }
@@ -953,64 +1046,80 @@ class _FrameSheetState extends State<_FrameSheet> {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const _SheetTitle('화면'),
-          const Text('비율', style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 8, children: [
-            for (final a in aspects)
-              ChoiceChip(
-                label: Text(a.$1),
-                selected: s['width'] == a.$2 && s['height'] == a.$3,
-                onSelected: (_) {
-                  setState(() => s
-                    ..['width'] = a.$2
-                    ..['height'] = a.$3);
-                  _apply();
-                },
-              ),
-          ]),
-          const SizedBox(height: 14),
-          const Text('칸 사이 간격', style: TextStyle(color: Colors.white70)),
-          Slider(
-            value: (s['cell_gap'] as num).toDouble().clamp(0, 0.05),
-            max: 0.05,
-            onChanged: (v) {
-              setState(() => s['cell_gap'] = v);
-              _apply(history: false);
-            },
-          ),
-          const Text('모서리 둥글게', style: TextStyle(color: Colors.white70)),
-          Slider(
-            value: (s['cell_radius'] as num).toDouble().clamp(0, 0.3),
-            max: 0.3,
-            onChanged: (v) {
-              setState(() => s['cell_radius'] = v);
-              _apply(history: false);
-            },
-          ),
-          const Text('움직임 세기', style: TextStyle(color: Colors.white70)),
-          Slider(
-            value: (s['motion_amount'] as num).toDouble().clamp(0, 0.3),
-            max: 0.3,
-            onChanged: (v) {
-              setState(() => s['motion_amount'] = v);
-              _apply(history: false);
-            },
-          ),
-          const Text('배경색', style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 10, children: [
-            for (final col in _palette)
-              GestureDetector(
-                onTap: () {
-                  setState(() => s['background'] = col);
-                  _apply();
-                },
-                child: CircleAvatar(radius: 16, backgroundColor: Colors.white24, child: CircleAvatar(radius: 13, backgroundColor: Color.fromARGB(255, col[0], col[1], col[2]))),
-              ),
-          ]),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const _SheetTitle('화면'),
+            const Text('비율', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final a in aspects)
+                  ChoiceChip(
+                    label: Text(a.$1),
+                    selected: s['width'] == a.$2 && s['height'] == a.$3,
+                    onSelected: (_) {
+                      setState(
+                        () => s
+                          ..['width'] = a.$2
+                          ..['height'] = a.$3,
+                      );
+                      _apply();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const Text('칸 사이 간격', style: TextStyle(color: Colors.white70)),
+            Slider(
+              value: (s['cell_gap'] as num).toDouble().clamp(0, 0.05),
+              max: 0.05,
+              onChanged: (v) {
+                setState(() => s['cell_gap'] = v);
+                _apply(history: false);
+              },
+            ),
+            const Text('모서리 둥글게', style: TextStyle(color: Colors.white70)),
+            Slider(
+              value: (s['cell_radius'] as num).toDouble().clamp(0, 0.3),
+              max: 0.3,
+              onChanged: (v) {
+                setState(() => s['cell_radius'] = v);
+                _apply(history: false);
+              },
+            ),
+            const Text('움직임 세기', style: TextStyle(color: Colors.white70)),
+            Slider(
+              value: (s['motion_amount'] as num).toDouble().clamp(0, 0.3),
+              max: 0.3,
+              onChanged: (v) {
+                setState(() => s['motion_amount'] = v);
+                _apply(history: false);
+              },
+            ),
+            const Text('배경색', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 10,
+              children: [
+                for (final col in _palette)
+                  GestureDetector(
+                    onTap: () {
+                      setState(() => s['background'] = col);
+                      _apply();
+                    },
+                    child: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.white24,
+                      child: CircleAvatar(radius: 13, backgroundColor: Color.fromARGB(255, col[0], col[1], col[2])),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1037,36 +1146,50 @@ class _SubtitleSheetState extends State<SubtitleSheet> {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const _SheetTitle('자막 모양'),
-          SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('가사 자막 보이기'), value: st['enabled'] as bool, onChanged: (v) => _set('enabled', v)),
-          SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('굵게'), value: st['bold'] as bool, onChanged: (v) => _set('bold', v)),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('글자 뒤 상자'),
-            value: st['box_color'] != null,
-            onChanged: (v) => _set('box_color', v ? [0, 0, 0, 150] : null),
-          ),
-          const Text('크기', style: TextStyle(color: Colors.white70)),
-          Slider(value: (st['size'] as num).toDouble().clamp(0.02, 0.12), min: 0.02, max: 0.12, onChanged: (v) => _set('size', v)),
-          const Text('아래에서 높이', style: TextStyle(color: Colors.white70)),
-          Slider(value: (st['bottom'] as num).toDouble().clamp(0.0, 0.8), max: 0.8, onChanged: (v) => _set('bottom', v)),
-          const Text('글자색', style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 10, children: [
-            for (final col in _palette)
-              GestureDetector(
-                onTap: () => _set('color', col),
-                child: CircleAvatar(radius: 16, backgroundColor: Colors.white24, child: CircleAvatar(radius: 13, backgroundColor: Color.fromARGB(255, col[0], col[1], col[2]))),
-              ),
-          ]),
-          const SizedBox(height: 12),
-          const Text('나타나는 방식', style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 8, children: [
-            for (final e in textAnims.entries) ChoiceChip(label: Text(e.value), selected: st['anim'] == e.key, onSelected: (_) => _set('anim', e.key)),
-          ]),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const _SheetTitle('자막 모양'),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('가사 자막 보이기'), value: st['enabled'] as bool, onChanged: (v) => _set('enabled', v)),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('굵게'), value: st['bold'] as bool, onChanged: (v) => _set('bold', v)),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('글자 뒤 상자'),
+              value: st['box_color'] != null,
+              onChanged: (v) => _set('box_color', v ? [0, 0, 0, 150] : null),
+            ),
+            const Text('크기', style: TextStyle(color: Colors.white70)),
+            Slider(value: (st['size'] as num).toDouble().clamp(0.02, 0.12), min: 0.02, max: 0.12, onChanged: (v) => _set('size', v)),
+            const Text('아래에서 높이', style: TextStyle(color: Colors.white70)),
+            Slider(value: (st['bottom'] as num).toDouble().clamp(0.0, 0.8), max: 0.8, onChanged: (v) => _set('bottom', v)),
+            const Text('글자색', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 10,
+              children: [
+                for (final col in _palette)
+                  GestureDetector(
+                    onTap: () => _set('color', col),
+                    child: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.white24,
+                      child: CircleAvatar(radius: 13, backgroundColor: Color.fromARGB(255, col[0], col[1], col[2])),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text('나타나는 방식', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final e in textAnims.entries) ChoiceChip(label: Text(e.value), selected: st['anim'] == e.key, onSelected: (_) => _set('anim', e.key)),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

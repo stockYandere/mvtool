@@ -27,10 +27,10 @@ DynamicLibrary _open() {
 
 class _Lib {
   _Lib(DynamicLibrary lib)
-      : create = lib.lookupFunction<_NewC, _NewC>('mv_engine_new'),
-        call = lib.lookupFunction<_CallC, _CallC>('mv_call'),
-        freeString = lib.lookupFunction<_FreeStrC, _FreeStrD>('mv_string_free'),
-        render = lib.lookupFunction<_RenderC, _RenderD>('mv_render');
+    : create = lib.lookupFunction<_NewC, _NewC>('mv_engine_new'),
+      call = lib.lookupFunction<_CallC, _CallC>('mv_call'),
+      freeString = lib.lookupFunction<_FreeStrC, _FreeStrD>('mv_string_free'),
+      render = lib.lookupFunction<_RenderC, _RenderD>('mv_render');
 
   final _NewC create;
   final _CallC call;
@@ -104,7 +104,10 @@ class _Worker {
             bufLen = len;
           }
           final ok = _lib.render(Pointer.fromAddress(engine), t, w, h, buf) == 0;
-          reply.send([id, ok ? TransferableTypedData.fromList([buf.asTypedList(len)]) : null]);
+          reply.send([
+            id,
+            ok ? TransferableTypedData.fromList([buf.asTypedList(len)]) : null,
+          ]);
       }
     });
   }
@@ -132,7 +135,10 @@ class Engine {
 
   /// Runs a command; throws [EngineError] with the engine's message on failure.
   Future<Map<String, dynamic>> call(String op, [Map<String, Object?> args = const {}]) async {
-    final text = await _commands.request(['call', jsonEncode({'op': op, ...args})]) as String;
+    final text = await _commands.request([
+      'call',
+      jsonEncode({'op': op, ...args}),
+    ]) as String;
     final reply = jsonDecode(text) as Map<String, dynamic>;
     if (reply['error'] != null) throw EngineError(reply['error'] as String);
     return reply;

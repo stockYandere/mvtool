@@ -86,60 +86,86 @@ class _LyricsPageState extends State<LyricsPage> {
             icon: const Icon(Icons.text_fields),
             onPressed: () async {
               await c.checkpoint();
-              if (context.mounted) showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => SubtitleSheet(c: c));
+              if (!context.mounted) return;
+              showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                builder: (_) => SubtitleSheet(c: c),
+              );
             },
           ),
         ],
       ),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: Row(children: [
-            Expanded(child: OutlinedButton.icon(onPressed: _importSrt, icon: const Icon(Icons.file_open_outlined), label: const Text('SRT 불러오기'))),
-            const SizedBox(width: 10),
-            Expanded(child: OutlinedButton.icon(onPressed: _tapSync, icon: const Icon(Icons.touch_app_outlined), label: const Text('탭으로 맞추기'))),
-          ]),
-        ),
-        Expanded(
-          child: lyrics.isEmpty
-              ? const Center(
-                  child: Text('SRT 자막 파일을 불러오거나\n가사를 붙여 넣고 노래에 맞춰 탭하세요', textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, height: 1.6)),
-                )
-              : ListView.builder(
-                  itemCount: lyrics.length,
-                  itemBuilder: (context, i) {
-                    final l = lyrics[i];
-                    return Dismissible(
-                      key: ValueKey('${l['start_ms']}-$i-${l['text']}'),
-                      direction: DismissDirection.endToStart,
-                      background: Container(color: Colors.red.shade900, alignment: Alignment.centerRight, padding: const EdgeInsets.only(right: 20), child: const Icon(Icons.delete)),
-                      onDismissed: (_) => _delete(i),
-                      child: ListTile(
-                        dense: true,
-                        leading: TextButton(
-                          onPressed: () {
-                            c.seek(l['start_ms'] as int);
-                            c.select(Sel.lyric, lyric: i);
-                            Navigator.pop(context);
-                          },
-                          child: Text(formatTime(l['start_ms'] as int, tenths: true)),
-                        ),
-                        title: Text(l['text'] as String),
-                        onTap: () => _edit(i),
-                      ),
-                    );
-                  },
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(onPressed: _importSrt, icon: const Icon(Icons.file_open_outlined), label: const Text('SRT 불러오기')),
                 ),
-        ),
-        if (lyrics.isNotEmpty && c.project.scenes.isNotEmpty)
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: SizedBox(width: double.infinity, height: 48, child: FilledButton.icon(onPressed: _sync, icon: const Icon(Icons.auto_fix_high), label: const Text('가사에 맞춰 사진 바꾸기'))),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(onPressed: _tapSync, icon: const Icon(Icons.touch_app_outlined), label: const Text('탭으로 맞추기')),
+                ),
+              ],
             ),
           ),
-      ]),
+          Expanded(
+            child: lyrics.isEmpty
+                ? const Center(
+                    child: Text(
+                      'SRT 자막 파일을 불러오거나\n가사를 붙여 넣고 노래에 맞춰 탭하세요',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white54, height: 1.6),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: lyrics.length,
+                    itemBuilder: (context, i) {
+                      final l = lyrics[i];
+                      return Dismissible(
+                        key: ValueKey('${l['start_ms']}-$i-${l['text']}'),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          color: Colors.red.shade900,
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 20),
+                          child: const Icon(Icons.delete),
+                        ),
+                        onDismissed: (_) => _delete(i),
+                        child: ListTile(
+                          dense: true,
+                          leading: TextButton(
+                            onPressed: () {
+                              c.seek(l['start_ms'] as int);
+                              c.select(Sel.lyric, lyric: i);
+                              Navigator.pop(context);
+                            },
+                            child: Text(formatTime(l['start_ms'] as int, tenths: true)),
+                          ),
+                          title: Text(l['text'] as String),
+                          onTap: () => _edit(i),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          if (lyrics.isNotEmpty && c.project.scenes.isNotEmpty)
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton.icon(onPressed: _sync, icon: const Icon(Icons.auto_fix_high), label: const Text('가사에 맞춰 사진 바꾸기')),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -203,53 +229,74 @@ class _TapSyncPageState extends State<TapSyncPage> with TickerProviderStateMixin
         appBar: AppBar(title: const Text('듣고 탭해서 맞추기')),
         body: Padding(
           padding: const EdgeInsets.all(16),
-          child: Column(children: [
-            const Text('가사를 한 줄씩 붙여 넣으세요. [시작]을 누르면 노래가 나오고, 각 줄이 시작될 때마다 큰 버튼을 누르면 됩니다.', style: TextStyle(color: Colors.white70, height: 1.5)),
-            const SizedBox(height: 12),
-            Expanded(
-              child: TextField(
-                controller: _text,
-                maxLines: null,
-                expands: true,
-                textAlignVertical: TextAlignVertical.top,
-                decoration: const InputDecoration(border: OutlineInputBorder(), hintText: '첫 번째 줄\n두 번째 줄\n…'),
+          child: Column(
+            children: [
+              const Text('가사를 한 줄씩 붙여 넣으세요. [시작]을 누르면 노래가 나오고, 각 줄이 시작될 때마다 큰 버튼을 누르면 됩니다.', style: TextStyle(color: Colors.white70, height: 1.5)),
+              const SizedBox(height: 12),
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  maxLines: null,
+                  expands: true,
+                  textAlignVertical: TextAlignVertical.top,
+                  decoration: const InputDecoration(border: OutlineInputBorder(), hintText: '첫 번째 줄\n두 번째 줄\n…'),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            SafeArea(top: false, child: SizedBox(width: double.infinity, height: 52, child: FilledButton(onPressed: _start, child: const Text('시작')))),
-          ]),
+              const SizedBox(height: 12),
+              SafeArea(
+                top: false,
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: FilledButton(onPressed: _start, child: const Text('시작')),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
     final i = _taps.length;
     return Scaffold(
-      appBar: AppBar(title: Text('${i + 1} / ${_lines.length}'), actions: [TextButton(onPressed: _finish, child: const Text('여기까지 저장'))]),
+      appBar: AppBar(
+        title: Text('${i + 1} / ${_lines.length}'),
+        actions: [TextButton(onPressed: _finish, child: const Text('여기까지 저장'))],
+      ),
       body: SafeArea(
-        child: Column(children: [
-          ValueListenableBuilder<int>(valueListenable: c.playhead, builder: (context, t, _) => Text(formatTime(t, tenths: true), style: const TextStyle(fontSize: 18))),
-          const SizedBox(height: 24),
-          if (i > 0) Text(_lines[i - 1], style: const TextStyle(color: Colors.white38)),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Text(i < _lines.length ? _lines[i] : '', textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-          ),
-          const SizedBox(height: 8),
-          if (i + 1 < _lines.length) Text(_lines[i + 1], style: const TextStyle(color: Colors.white54)),
-          const Spacer(),
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: SizedBox(
-              width: double.infinity,
-              height: 160,
-              child: FilledButton(
-                onPressed: _tap,
-                style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
-                child: const Text('이 줄 시작!', style: TextStyle(fontSize: 22)),
+        child: Column(
+          children: [
+            ValueListenableBuilder<int>(
+              valueListenable: c.playhead,
+              builder: (context, t, _) => Text(formatTime(t, tenths: true), style: const TextStyle(fontSize: 18)),
+            ),
+            const SizedBox(height: 24),
+            if (i > 0) Text(_lines[i - 1], style: const TextStyle(color: Colors.white38)),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Text(
+                i < _lines.length ? _lines[i] : '',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
               ),
             ),
-          ),
-        ]),
+            const SizedBox(height: 8),
+            if (i + 1 < _lines.length) Text(_lines[i + 1], style: const TextStyle(color: Colors.white54)),
+            const Spacer(),
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: SizedBox(
+                width: double.infinity,
+                height: 160,
+                child: FilledButton(
+                  onPressed: _tap,
+                  style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
+                  child: const Text('이 줄 시작!', style: TextStyle(fontSize: 22)),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

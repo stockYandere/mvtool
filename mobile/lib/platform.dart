@@ -59,11 +59,8 @@ class Native {
     return await _channel.invokeMethod<String>('filesDir') ?? '';
   }
 
-  static List<Picked> _fromEnv(String key) => (Platform.environment[key] ?? '')
-      .split(':')
-      .where((p) => p.isNotEmpty)
-      .map((p) => Picked(p, p.split('/').last))
-      .toList();
+  static List<Picked> _fromEnv(String key) =>
+      (Platform.environment[key] ?? '').split(':').where((p) => p.isNotEmpty).map((p) => Picked(p, p.split('/').last)).toList();
 
   static Future<List<Picked>> pickImages({bool multiple = true}) async {
     _init();
