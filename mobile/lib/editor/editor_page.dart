@@ -91,7 +91,7 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
                   flex: 11,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Preview(c: c),
+                    child: Preview(c: c, onFillCell: tools.fillCells),
                   ),
                 ),
                 _PlayBar(c: c, vsync: this),

@@ -15,6 +15,32 @@ class Picked {
   static Picked? from(Object? m) => m is Map ? Picked(m['path'] as String, m['name'] as String) : null;
 }
 
+class Album {
+  Album(this.id, this.name, this.cover, this.count);
+  final String id;
+  final String name;
+  final String cover;
+  final int count;
+}
+
+class Song {
+  Song(Map m)
+    : uri = m['uri'] as String,
+      name = m['name'] as String,
+      title = m['title'] as String,
+      artist = m['artist'] as String,
+      durationMs = (m['duration'] as num).toInt(),
+      added = (m['date'] as num).toInt();
+  final String uri;
+  final String name;
+  final String title;
+  final String artist;
+  final int durationMs;
+
+  /// Seconds since 1970.
+  final int added;
+}
+
 class Native {
   static const _channel = MethodChannel('mvtool/platform');
   static final _progress = StreamController<double>.broadcast();
@@ -71,6 +97,63 @@ class Native {
     final list = await _channel.invokeMethod<List>('pickImages', {'multiple': multiple});
     return (list ?? []).map(Picked.from).whereType<Picked>().toList();
   }
+
+  // ---- the app's own gallery and music list ----
+
+  /// Asks for access to photos (`images`) or music (`audio`): `full`, `partial` or `denied`.
+  static Future<String> mediaAccess(String kind) async {
+    if (!android) return 'full';
+    return await _channel.invokeMethod<String>('mediaAccess', {'kind': kind}) ?? 'denied';
+  }
+
+  static Future<void> openSettings() => _player('openSettings');
+
+  static Future<List<Album>> albums() async {
+    if (!android) {
+      final all = _fromEnv('MV_TEST_IMAGES');
+      if (all.isEmpty) return [];
+      return [Album('', '모든 사진', all.first.path, all.length), Album('test', '테스트 앨범', all.last.path, all.length)];
+    }
+    final list = await _channel.invokeMethod<List>('albums') ?? [];
+    return [for (final m in list.cast<Map>()) Album(m['id'] as String, m['name'] as String, m['cover'] as String, m['count'] as int)];
+  }
+
+  /// Photo URIs of an album, newest first.
+  static Future<List<String>> photos(String album) async {
+    if (!android) return [for (final p in _fromEnv('MV_TEST_IMAGES')) p.path];
+    return (await _channel.invokeMethod<List>('photos', {'album': album}) ?? []).cast<String>();
+  }
+
+  static Future<Uint8List?> thumbnail(String uri, int size) async {
+    if (!android) return File(uri).readAsBytes();
+    return _channel.invokeMethod<Uint8List>('thumbnail', {'uri': uri, 'size': size});
+  }
+
+  /// Copies gallery photos into the app, in the given order.
+  static Future<List<Picked>> importImages(List<String> uris) async {
+    _init();
+    if (!android) return [for (final u in uris) Picked(u, u.split('/').last)];
+    final list = await _channel.invokeMethod<List>('importImages', {'uris': uris});
+    return (list ?? []).map(Picked.from).whereType<Picked>().toList();
+  }
+
+  static Future<List<Song>> music() async {
+    if (!android) {
+      return [
+        for (final p in _fromEnv('MV_TEST_AUDIO')) Song({'uri': p.path, 'name': p.name, 'title': p.name, 'artist': '', 'duration': 20000, 'date': 0}),
+      ];
+    }
+    final list = await _channel.invokeMethod<List>('music') ?? [];
+    return [for (final m in list.cast<Map>()) Song(m)];
+  }
+
+  static Future<Picked?> importFile(String uri) async {
+    if (!android) return Picked(uri, uri.split('/').last);
+    return Picked.from(await _channel.invokeMethod('importFile', {'uri': uri}));
+  }
+
+  static Future<void> previewPlay(String uri, [int ms = 0]) => _player('previewPlay', {'uri': uri, 'ms': ms});
+  static Future<void> previewStop() => _player('previewStop');
 
   /// [kind] is `audio` or `text`.
   static Future<Picked?> pickFile(String kind) async {

@@ -247,6 +247,32 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "fill_cells" => {
+                // Photos for a scene's cells: the tapped cell first, then its empty
+                // cells; photos left over become new scenes of the same layout after it.
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                let index: usize = arg(cmd, "scene")?;
+                let first: usize = opt(cmd, "cell").unwrap_or(0);
+                self.edit(cmd, |p| {
+                    let scene = p.scenes.get(index).ok_or("no scene")?;
+                    let template = scene.template;
+                    let empty = |k: usize| scene.cells.get(k).is_none_or(|c| c.media.is_none());
+                    let mut targets: Vec<usize> = (first..template.cell_count()).take(1).collect();
+                    targets.extend((0..template.cell_count()).filter(|&k| k != first && empty(k)));
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    let mut ids = ids.into_iter();
+                    for (k, id) in targets.into_iter().zip(ids.by_ref()) {
+                        p.set_cell_media(index, k, id);
+                    }
+                    let rest: Vec<_> = ids.collect();
+                    let duration = p.scenes[index].duration_ms;
+                    let added = p.insert_images(index + 1, &rest, template);
+                    for s in &mut p.scenes[added.clone()] {
+                        s.duration_ms = duration;
+                    }
+                    Ok(json!(added.len()))
+                })
+            }
             "set_audio" => {
                 let path: String = arg(cmd, "path")?;
                 let name: String = opt(cmd, "name").unwrap_or_else(|| file_name(&path));
@@ -514,6 +540,23 @@ mod tests {
 
         let r = e.call(&json!({ "op": "nope" }));
         assert!(r["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn fill_cells_tapped_then_empty_then_new_scenes() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"] }));
+        run(&e, json!({ "op": "set_template", "index": 0, "template": "Rows3" }));
+        let r = run(&e, json!({ "op": "fill_cells", "scene": 0, "cell": 2, "paths": ["/b.jpg", "/c.jpg", "/d.jpg", "/e.jpg"] }));
+        assert_eq!(r["result"], 1, "one scene for the leftovers");
+        let p = e.project();
+        let name = |id: Option<u32>| p.media(id.unwrap()).unwrap().name.clone();
+        let cells: Vec<String> = p.scenes[0].cells.iter().map(|c| name(c.media)).collect();
+        assert_eq!(cells, ["a.jpg", "c.jpg", "b.jpg"]);
+        assert_eq!(p.scenes[1].template, Template::Rows3);
+        assert_eq!(p.scenes[1].cells.len(), 2);
+        assert_eq!(p.scenes[1].duration_ms, p.scenes[0].duration_ms);
     }
 
     #[test]

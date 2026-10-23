@@ -1,12 +1,14 @@
 package io.github.stockyandere.mvtool
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
+import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,6 +23,10 @@ class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val importer by lazy { Importer(this) }
+    private val library by lazy { MediaLibrary(this) }
+    private val thumbs = Executors.newFixedThreadPool(4)
+    private var permissionResult: Pair<String, MethodChannel.Result>? = null
+    private var preview: MediaPlayer? = null
     private var pending: Pair<String, MethodChannel.Result>? = null
     private var player: MediaPlayer? = null
     private val cancelExport = AtomicBoolean(false)
@@ -41,19 +47,53 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             "filesDir" -> result.success(filesDir.path)
             "pickImages" -> {
-                val multiple = call.argument<Boolean>("multiple") ?: true
-                val intent = if (Build.VERSION.SDK_INT >= 33) {
-                    Intent(MediaStore.ACTION_PICK_IMAGES).apply {
-                        if (multiple) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit())
-                    }
-                } else {
-                    Intent(Intent.ACTION_GET_CONTENT).apply {
-                        type = "image/*"
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
-                    }
+                // Fallback to another app (Samsung Gallery, Photos, Files…).
+                val get = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("multiple") ?: true)
                 }
-                pick(intent, "images", result)
+                pick(Intent.createChooser(get, "사진 고르기"), "images", result)
+            }
+            "mediaAccess" -> requestMedia(call.argument<String>("kind") ?: "images", result)
+            "openSettings" -> {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                result.success(null)
+            }
+            "albums" -> background(result) { library.albums() }
+            "photos" -> background(result) { library.photos(call.argument<String>("album") ?: "") }
+            "music" -> background(result) { library.music() }
+            "thumbnail" -> {
+                val uri = call.argument<String>("uri")!!
+                val size = call.argument<Int>("size") ?: 256
+                thumbs.execute {
+                    val bytes = try {
+                        library.thumbnail(uri, size)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    main.post { result.success(bytes) }
+                }
+            }
+            "importImages" -> {
+                val uris = call.argument<List<String>>("uris")!!.map(Uri::parse)
+                worker.execute { importImages(uris, result) }
+            }
+            "importFile" -> background(result) { importer.copy(Uri.parse(call.argument<String>("uri"))) }
+            "previewPlay" -> {
+                preview?.release()
+                preview = MediaPlayer().apply {
+                    setDataSource(this@MainActivity, Uri.parse(call.argument<String>("uri")))
+                    prepare()
+                    seekTo(call.argument<Int>("ms") ?: 0)
+                    start()
+                }
+                result.success(null)
+            }
+            "previewStop" -> {
+                preview?.release()
+                preview = null
+                result.success(null)
             }
             "pickFile" -> {
                 val kind = call.argument<String>("kind") ?: "audio"
@@ -149,17 +189,7 @@ class MainActivity : FlutterActivity() {
         worker.execute {
             try {
                 if (kind == "images") {
-                    val out = ArrayList<Map<String, Any>>()
-                    for ((i, uri) in uris.withIndex()) {
-                        try {
-                            out.add(importer.image(uri))
-                        } catch (e: Exception) {
-                            // One unreadable picture shouldn't drop the others.
-                        }
-                        val done = i + 1
-                        main.post { channel.invokeMethod("importProgress", mapOf("done" to done, "total" to uris.size)) }
-                    }
-                    main.post { result.success(out) }
+                    importImages(uris, result)
                 } else {
                     val file = importer.copy(uris[0])
                     main.post { result.success(file) }
@@ -168,6 +198,68 @@ class MainActivity : FlutterActivity() {
                 main.post { result.error("import", e.message ?: e.toString(), null) }
             }
         }
+    }
+
+    private fun <T> background(result: MethodChannel.Result, work: () -> T) {
+        worker.execute {
+            try {
+                val value = work()
+                main.post { result.success(value) }
+            } catch (e: Exception) {
+                main.post { result.error("failed", e.message ?: e.toString(), null) }
+            }
+        }
+    }
+
+    /** Copies picked photos into the app (runs on the worker thread). */
+    private fun importImages(uris: List<Uri>, result: MethodChannel.Result) {
+        val out = ArrayList<Map<String, Any>>()
+        for ((i, uri) in uris.withIndex()) {
+            try {
+                out.add(importer.image(uri))
+            } catch (e: Exception) {
+                // One unreadable picture shouldn't drop the others.
+            }
+            val done = i + 1
+            main.post { channel.invokeMethod("importProgress", mapOf("done" to done, "total" to uris.size)) }
+        }
+        main.post { result.success(out) }
+    }
+
+    private fun mediaPermissions(kind: String): Array<String> = when {
+        Build.VERSION.SDK_INT < 33 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        kind == "audio" -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    }
+
+    /** "full", "partial" (Android 14 "selected photos only") or "denied". */
+    private fun mediaAccess(kind: String): String {
+        val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
+        val perms = mediaPermissions(kind)
+        return when {
+            granted(perms[0]) -> "full"
+            perms.size > 1 && granted(perms[1]) -> "partial"
+            else -> "denied"
+        }
+    }
+
+    private fun requestMedia(kind: String, result: MethodChannel.Result) {
+        if (mediaAccess(kind) == "full") {
+            result.success("full")
+            return
+        }
+        permissionResult?.second?.success(mediaAccess(permissionResult!!.first))
+        permissionResult = kind to result
+        requestPermissions(mediaPermissions(kind), PERMISSION)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSION) return
+        val (kind, result) = permissionResult ?: return
+        permissionResult = null
+        result.success(mediaAccess(kind))
     }
 
     private fun export(call: MethodCall, result: MethodChannel.Result) {
@@ -195,6 +287,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        preview?.release()
         player?.release()
         player = null
         super.onDestroy()
@@ -202,5 +295,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val PICK = 4201
+        private const val PERMISSION = 4202
     }
 }

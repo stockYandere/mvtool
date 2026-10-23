@@ -38,8 +38,11 @@ class Throttle {
 }
 
 class Preview extends StatefulWidget {
-  const Preview({super.key, required this.c});
+  const Preview({super.key, required this.c, required this.onFillCell});
   final EditorController c;
+
+  /// Tapped "+" on an empty cell: (scene, cell).
+  final void Function(int scene, int cell) onFillCell;
 
   @override
   State<Preview> createState() => _PreviewState();
@@ -245,6 +248,7 @@ class _PreviewState extends State<Preview> {
                         style: TextStyle(color: Colors.white54),
                       ),
                     ),
+                  if (!c.playing) ..._emptyCells(size),
                   if (cellRect != null && !c.playing) _box(cellRect, size, Colors.white),
                   if (_overlayRect != null && !c.playing && _overlayVisible()) _box(_overlayRect!, size, const Color(0xFFFFD54F)),
                 ],
@@ -254,6 +258,50 @@ class _PreviewState extends State<Preview> {
         ),
       ),
     );
+  }
+
+  /// A "+" on every empty cell of the scene under the playhead, to fill it with a tap.
+  List<Widget> _emptyCells(Size size) {
+    final p = c.project;
+    final i = p.sceneAt(c.playhead.value);
+    if (i == null) return const [];
+    final scene = p.scenes[i];
+    final cells = (scene['cells'] as List).cast<Json>();
+    final rects = templateRects(scene['template'] as String, (scene['ratio'] as num?)?.toDouble() ?? 0.5);
+    return [
+      for (var k = 0; k < rects.length; k++)
+        if (k >= cells.length || cells[k]['media'] == null)
+          Positioned(
+            left: rects[k][0] * size.width,
+            top: rects[k][1] * size.height,
+            width: rects[k][2] * size.width,
+            height: rects[k][3] * size.height,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Material(
+                color: Colors.white10,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  side: const BorderSide(color: Colors.white38, width: 1.5),
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => widget.onFillCell(i, k),
+                  child: const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.add_photo_alternate_outlined, size: 30, color: Colors.white70),
+                        SizedBox(height: 4),
+                        Text('사진 넣기', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    ];
   }
 
   Widget _box(List<double> r, Size size, Color color) => Positioned(

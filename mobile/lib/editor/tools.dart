@@ -7,6 +7,8 @@ import '../model.dart';
 import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
+import '../pickers/gallery_page.dart';
+import '../pickers/music_page.dart';
 import 'lyrics_page.dart';
 
 class ToolItem {
@@ -42,32 +44,39 @@ class Tools {
 
   Future<void> addPhotos() async {
     c.pause();
-    c.setBusy('사진 가져오는 중');
-    try {
-      final picked = await Native.pickImages();
-      if (picked.isEmpty) return;
-      final wasEmpty = c.project.scenes.isEmpty;
-      final at = _insertIndex();
-      final r = await _run('add_images', {
-        'paths': [for (final p in picked) p.path],
-        'at': at,
-      });
-      if (r is List && wasEmpty && c.project.audio != null) await _run('fit_audio');
-      if (r is List) {
-        c.select(Sel.none);
-        c.seek(c.project.sceneStart(r[0] as int));
-        if (context.mounted) toast(context, '사진 ${picked.length}장을 넣었습니다');
-      }
-    } catch (e) {
-      _error('사진을 가져오지 못했습니다: $e');
-    } finally {
-      c.setBusy(null);
+    final picked = await pickPhotos(context);
+    if (picked.isEmpty) return;
+    final wasEmpty = c.project.scenes.isEmpty;
+    final r = await _run('add_images', {
+      'paths': [for (final p in picked) p.path],
+      'at': _insertIndex(),
+    });
+    if (r is List && wasEmpty && c.project.audio != null) await _run('fit_audio');
+    if (r is List) {
+      c.select(Sel.none);
+      c.seek(c.project.sceneStart(r[0] as int));
+      if (context.mounted) toast(context, '사진 ${picked.length}장을 넣었습니다');
     }
+  }
+
+  /// Photos into a scene's cells: the tapped [cell] first, then the empty ones;
+  /// extra photos become new scenes of the same layout right after it.
+  Future<void> fillCells(int scene, int cell) async {
+    c.pause();
+    final picked = await pickPhotos(context, title: '칸에 넣을 사진');
+    if (picked.isEmpty) return;
+    final added = await _run('fill_cells', {
+      'scene': scene,
+      'cell': cell,
+      'paths': [for (final p in picked) p.path],
+    });
+    c.select(Sel.scene, scene: scene, cell: cell);
+    if (added is int && added > 0 && context.mounted) toast(context, '남은 사진은 바로 뒤에 새 장면 $added개로 넣었습니다');
   }
 
   Future<void> addMusic() async {
     c.pause();
-    final f = await Native.pickFile('audio');
+    final f = await pickMusic(context);
     if (f == null) return;
     c.setBusy('음악 분석 중');
     try {
@@ -94,7 +103,7 @@ class Tools {
 
   Future<void> addSticker() async {
     c.pause();
-    final picked = await Native.pickImages(multiple: false);
+    final picked = await pickPhotos(context, multiple: false, title: '스티커 선택');
     if (picked.isEmpty) return;
     final id = await _run('add_sticker', {'path': picked.first.path, 'start': c.playhead.value});
     if (id is int) {
@@ -219,7 +228,22 @@ class Tools {
 
   Future<void> split() async {
     final r = await _run('split', {'t': c.playhead.value});
-    if (r == null && context.mounted) toast(context, '장면 시작이나 끝에서는 나눌 수 없습니다');
+    if (r is! int) {
+      if (context.mounted) toast(context, '장면 시작이나 끝에서는 나눌 수 없습니다');
+      return;
+    }
+    // The new right-hand piece usually wants a different photo: offer it right away.
+    c.select(Sel.scene, scene: r, cell: 0);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('나눈 뒷부분을 선택했습니다'),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(label: '사진 바꾸기', onPressed: () => fillCells(r, 0)),
+        ),
+      );
   }
 
   Future<void> deleteScene() async {
@@ -264,18 +288,38 @@ class Tools {
     final t = await pickTemplate(context, '이 장면 배치');
     if (t == null) return;
     await _run('set_template', {'index': i, 'template': t});
-    final need = templateCells[t]!;
-    final have = (c.project.scenes[i]['cells'] as List).where((x) => (x as Json)['media'] != null).length;
-    if (have < need && i + 1 < c.project.scenes.length && context.mounted) {
-      final fill = await confirm(context, '빈 칸을 다음 사진으로 채울까요?', '채우기');
-      if (fill) await _run('fill_from_next', {'index': i});
-    }
+    final cells = (c.project.scenes[i]['cells'] as List).cast<Json>();
+    final firstEmpty = List.generate(templateCells[t]!, (k) => k).where((k) => k >= cells.length || cells[k]['media'] == null).firstOrNull;
+    if (firstEmpty == null || !context.mounted) return;
+    final hasNext = i + 1 < c.project.scenes.length;
+    final how = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const _SheetTitle('빈 칸 채우기'),
+            ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('갤러리에서 사진 고르기'), onTap: () => Navigator.pop(context, 'gallery')),
+            if (hasNext)
+              ListTile(
+                leading: const Icon(Icons.low_priority),
+                title: const Text('다음 장면의 사진으로 채우기'),
+                subtitle: const Text('뒤 장면들이 앞으로 당겨집니다'),
+                onTap: () => Navigator.pop(context, 'next'),
+              ),
+            ListTile(leading: const Icon(Icons.crop_free), title: const Text('나중에 (미리보기의 + 를 눌러 넣기)'), onTap: () => Navigator.pop(context)),
+          ],
+        ),
+      ),
+    );
+    if (how == 'gallery') await fillCells(i, firstEmpty);
+    if (how == 'next') await _run('fill_from_next', {'index': i});
   }
 
   Future<void> replacePhoto() async {
     final i = _scene;
     if (i == null) return;
-    final picked = await Native.pickImages(multiple: false);
+    final picked = await pickPhotos(context, multiple: false, title: '바꿀 사진');
     if (picked.isEmpty) return;
     await _run('set_cell_image', {'scene': i, 'cell': c.cell ?? 0, 'path': picked.first.path});
   }
