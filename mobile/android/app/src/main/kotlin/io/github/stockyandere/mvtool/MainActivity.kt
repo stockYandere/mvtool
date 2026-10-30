@@ -64,6 +64,20 @@ class MainActivity : FlutterActivity() {
             "albums" -> background(result) { library.albums() }
             "photos" -> background(result) { library.photos(call.argument<String>("album") ?: "") }
             "music" -> background(result) { library.music() }
+            "pickFolder" -> {
+                // A folder to list subtitles from; access is kept across restarts.
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    putExtra(
+                        DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"),
+                    )
+                }
+                pick(intent, "tree", result)
+            }
+            "subtitles" -> background(result) {
+                val tree = Uri.parse(call.argument<String>("tree"))
+                mapOf("name" to library.folderName(tree), "files" to library.subtitles(tree))
+            }
             "thumbnail" -> {
                 val uri = call.argument<String>("uri")!!
                 val size = call.argument<Int>("size") ?: 256
@@ -197,6 +211,11 @@ class MainActivity : FlutterActivity() {
         if (uris.isEmpty()) data?.data?.let { uris.add(it) }
         if (resultCode != RESULT_OK || uris.isEmpty()) {
             result.success(null)
+            return
+        }
+        if (kind == "tree") {
+            contentResolver.takePersistableUriPermission(uris[0], Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            result.success(uris[0].toString())
             return
         }
         worker.execute {

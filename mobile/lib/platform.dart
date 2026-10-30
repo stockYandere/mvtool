@@ -3,6 +3,7 @@
 // variables and playback/export are unavailable.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -39,6 +40,22 @@ class Song {
 
   /// Seconds since 1970.
   final int added;
+}
+
+class SubtitleFile {
+  SubtitleFile(Map m)
+    : uri = m['uri'] as String,
+      name = m['name'] as String,
+      folder = m['folder'] as String? ?? '',
+      modified = (m['modified'] as num? ?? 0).toInt();
+  final String uri;
+  final String name;
+
+  /// Subfolder inside the chosen folder ('' at its top).
+  final String folder;
+
+  /// Milliseconds since 1970.
+  final int modified;
 }
 
 class Native {
@@ -154,6 +171,46 @@ class Native {
 
   static Future<void> previewPlay(String uri, [int ms = 0]) => _player('previewPlay', {'uri': uri, 'ms': ms});
   static Future<void> previewStop() => _player('previewStop');
+
+  // ---- subtitle files ----
+
+  /// Asks for a folder (Download/srt…) to list subtitles from; access is kept.
+  static Future<String?> pickFolder() async {
+    if (!android) return 'test';
+    return _channel.invokeMethod<String>('pickFolder');
+  }
+
+  /// The folder's name and its .srt files (subfolders too), newest first.
+  static Future<(String, List<SubtitleFile>)> subtitles(String tree) async {
+    if (!android) {
+      return (
+        '테스트',
+        [
+          for (final p in _fromEnv('MV_TEST_TEXT')) SubtitleFile({'uri': p.path, 'name': p.name, 'folder': '', 'modified': 0}),
+        ],
+      );
+    }
+    final m = await _channel.invokeMethod<Map>('subtitles', {'tree': tree}) ?? {};
+    return (m['name'] as String? ?? '', [for (final f in (m['files'] as List? ?? const []).cast<Map>()) SubtitleFile(f)]);
+  }
+
+  // ---- app settings (settings.json in the app's files) ----
+
+  static Future<File> _settingsFile() async => File('${await filesDir()}/settings.json');
+
+  static Future<Map<String, dynamic>> settings() async {
+    try {
+      return jsonDecode(await (await _settingsFile()).readAsString()) as Map<String, dynamic>;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> saveSetting(String key, Object? value) async {
+    final all = await settings();
+    value == null ? all.remove(key) : all[key] = value;
+    await (await _settingsFile()).writeAsString(jsonEncode(all));
+  }
 
   /// [kind] is `audio`, `text` (subtitles) or `any`.
   static Future<Picked?> pickFile(String kind) async {

@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Size
 import java.io.ByteArrayOutputStream
@@ -89,5 +90,53 @@ class MediaLibrary(private val context: Context) {
             }
         }
         return out
+    }
+
+    /**
+     * Subtitle files (.srt) in a folder the user granted (and its subfolders, a
+     * few levels deep), newest first. Throws if access to the folder was lost.
+     */
+    fun subtitles(tree: Uri): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        val cols = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        fun walk(doc: String, depth: Int, folder: String) {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, doc)
+            context.contentResolver.query(children, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: ""
+                    if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth < 3) walk(id, depth + 1, if (folder.isEmpty()) name else "$folder/$name")
+                    } else if (name.lowercase().endsWith(".srt")) {
+                        out.add(
+                            mapOf(
+                                "uri" to DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(),
+                                "name" to name,
+                                "folder" to folder,
+                                "modified" to (if (c.isNull(3)) 0L else c.getLong(3)),
+                                "size" to (if (c.isNull(4)) 0L else c.getLong(4)),
+                            ),
+                        )
+                    }
+                }
+            } ?: throw IllegalStateException("folder not readable")
+        }
+        walk(DocumentsContract.getTreeDocumentId(tree), 0, "")
+        return out.sortedByDescending { it["modified"] as Long }
+    }
+
+    /** A granted folder's display name. */
+    fun folderName(tree: Uri): String {
+        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        context.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.let { return it }
+        }
+        return tree.lastPathSegment?.substringAfterLast(':') ?: "폴더"
     }
 }
