@@ -4,6 +4,8 @@
 
 ![편집 화면](docs/screenshot.jpg)
 
+📖 **[사용 설명서 (PC · 모바일 차이와 기능 정리)](docs/MANUAL.md)**
+
 ## 무엇이 간단한가
 
 | 이전 (Mini MV Editor) | MV Tool |
