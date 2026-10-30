@@ -231,6 +231,7 @@ class _PreviewState extends State<Preview> {
             }
             final cellRect = _cellRect();
             return GestureDetector(
+              key: c.previewKey,
               onTapUp: (d) => _tap(d.localPosition),
               onScaleStart: _scaleStart,
               onScaleUpdate: _scaleUpdate,
@@ -249,6 +250,31 @@ class _PreviewState extends State<Preview> {
                       ),
                     ),
                   if (!c.playing) ..._emptyCells(size),
+                  // Where a tray photo being dragged would land.
+                  ValueListenableBuilder<(int, int)?>(
+                    valueListenable: c.dropTarget,
+                    builder: (context, target, _) {
+                      if (target == null || target.$1 >= p.scenes.length) return const SizedBox.shrink();
+                      final scene = p.scenes[target.$1];
+                      final rects = templateRects(scene['template'] as String, (scene['ratio'] as num?)?.toDouble() ?? 0.5);
+                      if (target.$2 >= rects.length) return const SizedBox.shrink();
+                      final r = rects[target.$2];
+                      return Positioned(
+                        left: r[0] * size.width,
+                        top: r[1] * size.height,
+                        width: r[2] * size.width,
+                        height: r[3] * size.height,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0x407C5CFF),
+                              border: Border.all(color: const Color(0xFF7C5CFF), width: 4),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                   if (cellRect != null && !c.playing) _box(cellRect, size, Colors.white),
                   if (_overlayRect != null && !c.playing && _overlayVisible()) _box(_overlayRect!, size, const Color(0xFFFFD54F)),
                 ],

@@ -8,6 +8,7 @@ import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
 import 'export_sheet.dart';
+import 'photo_tray.dart';
 import 'preview.dart';
 import 'timeline.dart';
 import 'tools.dart';
@@ -94,6 +95,7 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
                     child: Preview(c: c, onFillCell: tools.fillCells),
                   ),
                 ),
+                if (c.trayVisible) PhotoTray(c: c, onAdd: tools.addToTray),
                 _PlayBar(c: c, vsync: this),
                 Expanded(
                   flex: 8,
@@ -166,6 +168,13 @@ class _PlayBar extends StatelessWidget {
           const Spacer(),
           IconButton(iconSize: 34, onPressed: () => c.togglePlay(vsync), icon: Icon(c.playing ? Icons.pause_circle_filled : Icons.play_circle_fill)),
           const Spacer(),
+          IconButton(
+            tooltip: c.trayVisible ? '사진 줄 숨기기' : '사진 줄 보이기',
+            onPressed: c.toggleTray,
+            isSelected: c.trayVisible,
+            icon: Badge(isLabelVisible: !c.trayVisible && c.tray.isNotEmpty, label: Text('${c.tray.length}'), child: const Icon(Icons.photo_library_outlined)),
+            selectedIcon: const Icon(Icons.photo_library),
+          ),
           IconButton(tooltip: '처음으로', onPressed: () => c.seek(0), icon: const Icon(Icons.skip_previous)),
           IconButton(tooltip: '끝으로', onPressed: () => c.seek(c.total), icon: const Icon(Icons.skip_next)),
           const SizedBox(width: 6),

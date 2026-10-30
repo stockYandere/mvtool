@@ -5,8 +5,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 
 import '../engine.dart';
 import '../model.dart';
@@ -222,6 +222,44 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- photo tray ----
+
+  /// Photos in no cell, in arrival order (kept by the engine, saved in the project).
+  List<int> get tray => ((project['photo_tray'] as List?) ?? const []).cast<int>();
+
+  /// The tray under the preview is shown; remembered per project.
+  bool get trayVisible => (_meta['tray'] as bool?) ?? true;
+
+  void toggleTray() {
+    _meta['tray'] = !trayVisible;
+    _writeMeta();
+    notifyListeners();
+  }
+
+  /// The preview's frame, so a dragged tray photo can find the cell under the finger.
+  final previewKey = GlobalKey();
+
+  /// (scene, cell) under a tray photo being dragged.
+  final dropTarget = ValueNotifier<(int, int)?>(null);
+
+  /// The cell of the scene shown at the playhead under a screen position.
+  (int, int)? cellAt(Offset global) {
+    final box = previewKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final local = box.globalToLocal(global);
+    if (!(Offset.zero & box.size).contains(local)) return null;
+    final i = project.sceneAt(playhead.value);
+    if (i == null) return null;
+    final scene = project.scenes[i];
+    final rects = templateRects(scene['template'] as String, (scene['ratio'] as num?)?.toDouble() ?? 0.5);
+    final (x, y) = (local.dx / box.size.width, local.dy / box.size.height);
+    for (var k = 0; k < rects.length; k++) {
+      final r = rects[k];
+      if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return (i, k);
+    }
+    return null;
+  }
+
   // ---- saving ----
 
   void _scheduleSave() {
@@ -238,8 +276,10 @@ class EditorController extends ChangeNotifier {
     _meta['duration_ms'] = total;
     _meta['thumb'] = project.scenes.isEmpty ? null : project.scenePicture(project.scenes.first);
     _meta['aspect'] = [project.width, project.height];
-    File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(_meta));
+    _writeMeta();
   }
+
+  void _writeMeta() => File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(_meta));
 
   Future<void> rename(String name) async {
     _meta['name'] = name;
@@ -253,6 +293,7 @@ class EditorController extends ChangeNotifier {
     _saveTimer?.cancel();
     Native.playerRelease();
     playhead.dispose();
+    dropTarget.dispose();
     super.dispose();
   }
 }

@@ -59,6 +59,17 @@ class Tools {
     }
   }
 
+  /// Photos for the tray under the preview only; no scenes are made.
+  Future<void> addToTray() async {
+    c.pause();
+    final picked = await pickPhotos(context, title: '사진 줄에 추가');
+    if (picked.isEmpty) return;
+    await _run('tray_add', {
+      'paths': [for (final p in picked) p.path],
+    });
+    if (context.mounted) toast(context, '사진 ${picked.length}장을 사진 줄에 넣었습니다. 위로 끌어 칸에 넣으세요');
+  }
+
   /// Photos into a scene's cells: the tapped [cell] first, then the empty ones;
   /// extra photos become new scenes of the same layout right after it.
   Future<void> fillCells(int scene, int cell) async {

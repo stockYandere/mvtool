@@ -102,6 +102,7 @@ impl Engine {
         let before = (*st.project).clone();
         let mut project = before.clone();
         let result = f(&mut project)?;
+        project.sync_photo_tray(&before);
         let changed = project != before;
         if changed {
             if cmd.get("history").and_then(Value::as_bool) != Some(false) {
@@ -121,7 +122,8 @@ impl Engine {
         json!({ "project": &*st.project, "can_undo": st.history.can_undo(), "can_redo": st.history.can_redo() })
     }
 
-    fn replace(&self, project: Project) {
+    fn replace(&self, mut project: Project) {
+        project.init_photo_tray();
         let mut st = self.state.lock().unwrap();
         st.project = Arc::new(project);
         st.history.clear();
@@ -245,6 +247,26 @@ impl Engine {
                     let id = p.add_media(&file_name(&path), &path, MediaKind::Image, None);
                     p.set_cell_media(index, cell, id);
                     Ok(Value::Null)
+                })
+            }
+            "tray_add" => {
+                // Photos for the tray only: no scenes are made.
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                self.edit(cmd, |p| {
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    p.add_to_photo_tray(&ids);
+                    Ok(json!(ids.len()))
+                })
+            }
+            "tray_place" => {
+                // A tray photo dropped on a cell: fills it, or replaces its photo
+                // (which goes back to the tray).
+                let (media, index, cell): (u32, usize, usize) = (arg(cmd, "media")?, arg(cmd, "scene")?, arg(cmd, "cell")?);
+                self.edit(cmd, |p| {
+                    if p.media(media).is_none() {
+                        return Err("사진을 찾을 수 없습니다".into());
+                    }
+                    Ok(json!(p.place_photo(index, cell, media)))
                 })
             }
             "fill_cells" => {
@@ -557,6 +579,32 @@ mod tests {
         assert_eq!(p.scenes[1].template, Template::Rows3);
         assert_eq!(p.scenes[1].cells.len(), 2);
         assert_eq!(p.scenes[1].duration_ms, p.scenes[0].duration_ms);
+    }
+
+    #[test]
+    fn tray_add_place_and_undo() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"] }));
+        let r = run(&e, json!({ "op": "tray_add", "paths": ["/b.jpg", "/c.jpg"] }));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 1, "no scenes made");
+        let tray = |e: &Engine| e.project().photo_tray.clone().unwrap();
+        let ids = tray(&e);
+        assert_eq!(ids.len(), 2);
+
+        let a = e.project().scenes[0].cells[0].media.unwrap();
+        run(&e, json!({ "op": "tray_place", "media": ids[0], "scene": 0, "cell": 0 }));
+        assert_eq!(e.project().scenes[0].cells[0].media, Some(ids[0]));
+        assert_eq!(tray(&e), vec![ids[1], a], "the replaced photo goes back to the end");
+
+        run(&e, json!({ "op": "undo" }));
+        assert_eq!(tray(&e), ids, "undo restores cell and tray together");
+        run(&e, json!({ "op": "redo" }));
+        assert_eq!(tray(&e), vec![ids[1], a]);
+
+        // Deleting the scene returns its photo.
+        run(&e, json!({ "op": "remove_scenes", "indices": [0] }));
+        assert_eq!(tray(&e), vec![ids[1], a, ids[0]]);
     }
 
     #[test]

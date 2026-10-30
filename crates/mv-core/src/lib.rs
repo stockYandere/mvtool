@@ -8,6 +8,7 @@ mod ops;
 pub mod srt;
 pub mod template;
 mod timeline;
+mod tray;
 
 pub use history::History;
 pub use model::*;

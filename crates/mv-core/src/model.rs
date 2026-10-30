@@ -480,6 +480,10 @@ pub struct Project {
     /// Pictures shown over the scenes; later entries are drawn on top.
     pub overlays: Vec<Overlay>,
     pub next_id: u32,
+    /// Photos waiting to be placed (the mobile app's photo tray), in the order they
+    /// arrived: pictures of the project no cell uses. Not drawn. `None` in projects
+    /// from before the tray; see [`Project::init_photo_tray`].
+    pub photo_tray: Option<Vec<MediaId>>,
 }
 
 impl Default for Project {
@@ -495,6 +499,7 @@ impl Default for Project {
             beat: None,
             overlays: Vec::new(),
             next_id: 1,
+            photo_tray: None,
         }
     }
 }
