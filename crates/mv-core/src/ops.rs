@@ -114,13 +114,45 @@ impl Project {
         let new: Vec<Scene> = images
             .chunks(per)
             .map(|group| {
-                let cells = group.iter().map(|&m| Cell::with_media(m)).collect();
+                let cells = group.iter().map(|&m| self.new_cell(m)).collect();
                 self.new_scene(template, cells)
             })
             .collect();
         let n = new.len();
         self.scenes.splice(at..at, new);
         at..at + n
+    }
+
+    /// A cell showing `media` with the default framing and the project's default motion.
+    pub fn new_cell(&self, media: MediaId) -> Cell {
+        Cell { media: Some(media), motion: self.settings.default_motion, ..Cell::default() }
+    }
+
+    /// Re-packs the pictures of scenes `start..=end` into scenes of `template`,
+    /// keeping their order and the range's total length, so everything after it
+    /// keeps its timing. Returns the new scenes' range.
+    pub fn regroup_range(&mut self, start: usize, end: usize, template: Template) -> Range<usize> {
+        let end = end.min(self.scenes.len().saturating_sub(1));
+        if start > end || self.scenes.is_empty() {
+            return start..start;
+        }
+        let old: Vec<Scene> = self.scenes.drain(start..=end).collect();
+        let total: u64 = old.iter().map(|s| s.duration_ms).sum();
+        let images: Vec<MediaId> = old.iter().flat_map(|s| s.cells.iter().filter_map(|c| c.media)).collect();
+        let range = self.insert_images(start, &images, template);
+        let n = range.len() as u64;
+        if n > 0 {
+            let total = total.max(n * MIN_SCENE_MS);
+            let mut prev = 0;
+            for (k, s) in self.scenes[range.clone()].iter_mut().enumerate() {
+                let next = total * (k as u64 + 1) / n;
+                s.duration_ms = next - prev;
+                prev = next;
+            }
+            // The first new scene comes in the way the old first one did.
+            self.scenes[range.start].transition = old[0].transition;
+        }
+        range
     }
 
     /// Re-packs every picture on the track into scenes of `template`, keeping order,
@@ -351,7 +383,12 @@ impl Project {
         if scene.cells.len() <= cell {
             scene.cells.resize_with(cell + 1, Cell::default);
         }
-        scene.cells[cell] = Cell { media: Some(media), ..scene.cells[cell].clone() };
+        // A replaced picture keeps the cell's framing; an empty cell starts fresh.
+        let motion = self.settings.default_motion;
+        scene.cells[cell] = match scene.cells[cell].media {
+            Some(_) => Cell { media: Some(media), ..scene.cells[cell].clone() },
+            None => Cell { media: Some(media), motion, ..Cell::default() },
+        };
     }
 }
 

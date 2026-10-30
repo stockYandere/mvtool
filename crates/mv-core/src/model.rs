@@ -37,6 +37,8 @@ pub struct Settings {
     pub default_scene_ms: u64,
     /// Transition given to newly added scenes.
     pub default_transition: Transition,
+    /// Motion given to pictures newly put into cells.
+    pub default_motion: Motion,
     /// How far automatic zoom/pan moves, as a fraction of the cell (0.0 – 0.5).
     pub motion_amount: f32,
     /// Colour look for every scene that doesn't set its own.
@@ -54,6 +56,7 @@ impl Default for Settings {
             cell_radius: 0.0,
             default_scene_ms: 3000,
             default_transition: Transition { kind: TransitionKind::Crossfade, duration_ms: 400 },
+            default_motion: Motion::Auto,
             motion_amount: 0.08,
             look: Look::default(),
         }

@@ -49,6 +49,22 @@ fn opt<T: DeserializeOwned>(cmd: &Value, key: &str) -> Option<T> {
     cmd.get(key).cloned().and_then(|v| serde_json::from_value(v).ok())
 }
 
+/// Automatic zoom/pan and crossfades on (for every scene and new photos), or a
+/// clean look: still pictures and hard cuts.
+fn set_auto_effects(p: &mut Project, on: bool) {
+    use mv_core::{Motion, Transition, TransitionKind};
+    let motion = if on { Motion::Auto } else { Motion::None };
+    let transition = Transition { kind: if on { TransitionKind::Crossfade } else { TransitionKind::None }, duration_ms: 400 };
+    p.settings.default_motion = motion;
+    p.settings.default_transition = transition;
+    for s in &mut p.scenes {
+        s.transition = transition;
+        for c in &mut s.cells {
+            c.motion = motion;
+        }
+    }
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -137,6 +153,8 @@ impl Engine {
             "new" => {
                 let mut p = Project::new(arg(cmd, "width")?, arg(cmd, "height")?);
                 p.settings.default_scene_ms = 2500;
+                // Photos go in clean: no zoom/pan, hard cuts. Effects are opt-in.
+                set_auto_effects(&mut p, false);
                 self.replace(p);
                 Ok(self.whole())
             }
@@ -249,6 +267,34 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "regroup_range" => {
+                let (start, end, template): (usize, usize, Template) = (arg(cmd, "start")?, arg(cmd, "end")?, arg(cmd, "template")?);
+                self.edit(cmd, |p| {
+                    let r = p.regroup_range(start.min(end), start.max(end), template);
+                    Ok(json!([r.start, r.end]))
+                })
+            }
+            "set_scenes" => {
+                // Several consecutive scenes edited at once (one undo step).
+                let from: usize = arg(cmd, "from")?;
+                let scenes: Vec<mv_core::Scene> = arg(cmd, "scenes")?;
+                self.edit(cmd, |p| {
+                    for (k, mut scene) in scenes.into_iter().enumerate() {
+                        let old = p.scenes.get_mut(from + k).ok_or("no scene")?;
+                        scene.id = old.id;
+                        scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                        *old = scene;
+                    }
+                    Ok(Value::Null)
+                })
+            }
+            "set_auto_effects" => {
+                let on: bool = arg(cmd, "on")?;
+                self.edit(cmd, |p| {
+                    set_auto_effects(p, on);
+                    Ok(Value::Null)
+                })
+            }
             "tray_add" => {
                 // Photos for the tray only: no scenes are made.
                 let paths: Vec<String> = arg(cmd, "paths")?;
@@ -256,6 +302,17 @@ impl Engine {
                     let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
                     p.add_to_photo_tray(&ids);
                     Ok(json!(ids.len()))
+                })
+            }
+            "tray_insert" => {
+                // A tray photo dropped on the timeline: a new one-photo scene at cut `at`.
+                let (media, at): (u32, usize) = (arg(cmd, "media")?, arg(cmd, "at")?);
+                self.edit(cmd, |p| {
+                    if p.media(media).is_none() {
+                        return Err("사진을 찾을 수 없습니다".into());
+                    }
+                    let at = at.min(p.scenes.len());
+                    Ok(json!(p.insert_images(at, &[media], Template::Single).start))
                 })
             }
             "tray_place" => {
@@ -302,17 +359,14 @@ impl Engine {
                 let duration = data.duration_ms();
                 let beat = mv_media::detect_bpm(&data);
                 let reply = self.edit(cmd, |p| {
-                    let first = p.audio.is_none();
+                    // The photos keep their lengths: stretching them to the song is the
+                    // explicit "음악 길이에 맞추기" (one photo would fill the whole song).
                     if let Some(old) = p.audio.take() {
                         p.remove_media(old.media);
                     }
                     let id = p.add_media(&name, &path, MediaKind::Audio, Some(duration));
                     p.set_audio(id);
                     p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
-                    // First song: the pictures follow it right away.
-                    if first {
-                        p.fit_to_audio();
-                    }
                     Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
                 })?;
                 self.state.lock().unwrap().song = Some(Arc::new(Song { path, data }));
@@ -364,6 +418,16 @@ impl Engine {
                 let first: usize = opt(cmd, "first").unwrap_or(0);
                 self.edit(cmd, |p| {
                     let r = p.sync_to_lyrics(first);
+                    // More lyrics than photos: the last photo ends with its own line
+                    // instead of filling the rest of the song.
+                    if r.synced > 0 && r.lyrics_left > 0 {
+                        let k = r.synced - 1;
+                        let end = p.lyrics.get(first + k).map_or(0, |l| l.end_ms);
+                        let start = p.scene_start_ms(k);
+                        if end > start {
+                            p.set_scene_duration(k, end - start);
+                        }
+                    }
                     Ok(json!({ "synced": r.synced, "lyrics_left": r.lyrics_left, "scenes_left": r.scenes_left }))
                 })
             }
@@ -605,6 +669,45 @@ mod tests {
         // Deleting the scene returns its photo.
         run(&e, json!({ "op": "remove_scenes", "indices": [0] }));
         assert_eq!(tray(&e), vec![ids[1], a, ids[0]]);
+    }
+
+    #[test]
+    fn new_projects_are_clean_and_effects_switch() {
+        use mv_core::{Motion, TransitionKind};
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg", "/b.jpg", "/c.jpg"] }));
+        let p = e.project();
+        assert!(p.scenes.iter().all(|s| s.cells[0].motion == Motion::None && s.transition.kind == TransitionKind::None));
+        run(&e, json!({ "op": "set_auto_effects", "on": true }));
+        assert!(e.project().scenes.iter().all(|s| s.cells[0].motion == Motion::Auto));
+        let r = run(&e, json!({ "op": "regroup_range", "start": 2, "end": 1, "template": "Columns2" }));
+        assert_eq!(r["result"], json!([1, 2]));
+        assert_eq!(e.project().scenes.len(), 2);
+    }
+
+    #[test]
+    fn one_photo_is_not_stretched_over_the_song_or_lyrics() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"] }));
+        let lyrics = json!([
+            { "start_ms": 1000, "end_ms": 4000, "text": "하나" },
+            { "start_ms": 4000, "end_ms": 8000, "text": "둘" },
+        ]);
+        run(&e, json!({ "op": "set_lyrics", "lyrics": lyrics }));
+        let r = run(&e, json!({ "op": "sync_lyrics" }));
+        assert_eq!(r["result"]["lyrics_left"], 1);
+        assert_eq!(e.project().scenes[0].duration_ms, 4000, "ends with its own line");
+
+        let ids = {
+            run(&e, json!({ "op": "tray_add", "paths": ["/b.jpg"] }));
+            e.project().photo_tray.clone().unwrap()
+        };
+        let r = run(&e, json!({ "op": "tray_insert", "media": ids[0], "at": 0 }));
+        assert_eq!(r["result"], 0);
+        assert_eq!(e.project().scenes.len(), 2);
+        assert!(e.project().photo_tray.clone().unwrap().is_empty());
     }
 
     #[test]

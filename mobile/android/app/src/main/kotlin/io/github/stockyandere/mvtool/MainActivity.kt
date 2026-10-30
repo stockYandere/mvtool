@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -99,8 +100,20 @@ class MainActivity : FlutterActivity() {
                 val kind = call.argument<String>("kind") ?: "audio"
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    // Subtitle files rarely have a registered type, so allow anything.
-                    type = if (kind == "audio") "audio/*" else "*/*"
+                    when (kind) {
+                        "audio" -> type = "audio/*"
+                        // Subtitles: .srt (application/x-subrip) and text files only,
+                        // starting in Download where they usually are.
+                        "text" -> {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/x-subrip", "text/plain", "text/*"))
+                            putExtra(
+                                DocumentsContract.EXTRA_INITIAL_URI,
+                                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"),
+                            )
+                        }
+                        else -> type = "*/*"
+                    }
                 }
                 pick(intent, "file", result)
             }

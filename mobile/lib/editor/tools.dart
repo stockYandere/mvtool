@@ -46,12 +46,10 @@ class Tools {
     c.pause();
     final picked = await pickPhotos(context);
     if (picked.isEmpty) return;
-    final wasEmpty = c.project.scenes.isEmpty;
     final r = await _run('add_images', {
       'paths': [for (final p in picked) p.path],
       'at': _insertIndex(),
     });
-    if (r is List && wasEmpty && c.project.audio != null) await _run('fit_audio');
     if (r is List) {
       c.select(Sel.none);
       c.seek(c.project.sceneStart(r[0] as int));
@@ -390,6 +388,84 @@ class Tools {
     await editLook(context, c, _scene);
   }
 
+  // ---- several scenes (long-press and drag on the timeline) ----
+
+  int get _rangeCount => c.range == null ? 0 : c.range!.$2 - c.range!.$1 + 1;
+
+  Future<void> _editRange(void Function(Json scene) change, {bool history = true}) async {
+    final r = c.range;
+    if (r == null) return;
+    final scenes = [for (var i = r.$1; i <= r.$2; i++) copyJson(c.project.scenes[i])];
+    scenes.forEach(change);
+    await _run('set_scenes', {'from': r.$1, 'scenes': scenes, 'history': history});
+  }
+
+  /// Re-packs only the selected scenes' photos into a layout; the rest stays as is.
+  Future<void> rangeTemplate() async {
+    final r = c.range;
+    if (r == null) return;
+    final t = await pickTemplate(context, '선택한 $_rangeCount개 장면 배치');
+    if (t == null) return;
+    final res = await _run('regroup_range', {'start': r.$1, 'end': r.$2, 'template': t});
+    if (res is List && (res[1] as int) > (res[0] as int)) {
+      c.selectRange(res[0] as int, (res[1] as int) - 1);
+      if (context.mounted) toast(context, '선택한 구간만 ${templates[t]}(으)로 바꿨습니다. 길이는 그대로입니다');
+    }
+  }
+
+  Future<void> rangeDuration() async {
+    final r = c.range;
+    if (r == null) return;
+    final ms = c.project.scenes[r.$1]['duration_ms'] as int;
+    await c.checkpoint();
+    if (!context.mounted) return;
+    await showSliderSheet(context, '장면마다 길이', ms / 1000, 0.3, 15, (v) => '${v.toStringAsFixed(1)}초', (v) async {
+      await _editRange((s) => s['duration_ms'] = (v * 1000).round(), history: false);
+    }, chips: [1, 1.5, 2, 3, 4, 5]);
+  }
+
+  Future<void> rangeMotion() async {
+    final r = c.range;
+    if (r == null) return;
+    final current = ((c.project.scenes[r.$1]['cells'] as List).firstOrNull as Json?)?['motion'] as String?;
+    final m = await pickChoice(context, '움직임 (선택한 $_rangeCount개 장면)', motions, current);
+    if (m == null) return;
+    await _editRange((s) {
+      for (final cell in (s['cells'] as List).cast<Json>()) {
+        cell['motion'] = m;
+      }
+    });
+  }
+
+  Future<void> rangeTransition() async {
+    final r = c.range;
+    if (r == null) return;
+    final t = await pickTransition(context, c.project.scenes[r.$1]['transition'] as Json, '선택한 $_rangeCount개 장면 전환');
+    if (t != null) await _editRange((s) => s['transition'] = t);
+  }
+
+  Future<void> rangeLook() async {
+    final r = c.range;
+    if (r != null) await editLook(context, c, r.$1, r.$2);
+  }
+
+  /// Still pictures and hard cuts for the selected scenes.
+  Future<void> rangeClean() => _editRange((s) {
+    s['transition'] = {'kind': 'None', 'duration_ms': 400};
+    for (final cell in (s['cells'] as List).cast<Json>()) {
+      cell['motion'] = 'None';
+    }
+  });
+
+  Future<void> rangeDelete() async {
+    final r = c.range;
+    if (r == null) return;
+    await _run('remove_scenes', {
+      'indices': [for (var i = r.$1; i <= r.$2; i++) i],
+    });
+    c.deselect();
+  }
+
   // ---- music ----
 
   Future<void> musicVolume() async {
@@ -555,6 +631,16 @@ class Tools {
           ToolItem(Icons.arrow_back, '앞으로', () => move(-1)),
           ToolItem(Icons.arrow_forward, '뒤로', () => move(1)),
           ToolItem(Icons.delete_outline, '삭제', deleteScene),
+        ];
+      case Sel.range:
+        return [
+          ToolItem(Icons.dashboard_outlined, '배치', rangeTemplate),
+          ToolItem(Icons.timer_outlined, '길이', rangeDuration),
+          ToolItem(Icons.open_with, '움직임', rangeMotion),
+          ToolItem(Icons.compare_arrows, '전환', rangeTransition),
+          ToolItem(Icons.auto_awesome_outlined, '필터', rangeLook),
+          ToolItem(Icons.layers_clear_outlined, '효과 없애기', rangeClean),
+          ToolItem(Icons.delete_outline, '삭제', rangeDelete),
         ];
       case Sel.audio:
         return [
@@ -913,21 +999,22 @@ Future<void> showSliderSheet(
   );
 }
 
-/// Colour look of one scene ([scene]) or of the whole project (null).
-Future<void> editLook(BuildContext context, EditorController c, int? scene) async {
+/// Colour look of scenes [scene]..[last] (one scene without [last]) or of the whole project (null).
+Future<void> editLook(BuildContext context, EditorController c, int? scene, [int? last]) async {
   await c.checkpoint();
   if (!context.mounted) return;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    builder: (_) => _LookSheet(c: c, scene: scene),
+    builder: (_) => _LookSheet(c: c, scene: scene, last: last ?? scene),
   );
 }
 
 class _LookSheet extends StatefulWidget {
-  const _LookSheet({required this.c, required this.scene});
+  const _LookSheet({required this.c, required this.scene, required this.last});
   final EditorController c;
   final int? scene;
+  final int? last;
 
   @override
   State<_LookSheet> createState() => _LookSheetState();
@@ -958,8 +1045,8 @@ class _LookSheetState extends State<_LookSheet> {
       if (widget.scene == null) {
         await c.tryRun('set_all_looks', {'look': look, 'history': false});
       } else {
-        final s = copyJson(c.project.scenes[widget.scene!])..['look'] = copyJson(look);
-        await c.tryRun('set_scene', {'index': widget.scene, 'scene': s, 'history': false});
+        final scenes = [for (var i = widget.scene!; i <= widget.last!; i++) copyJson(c.project.scenes[i])..['look'] = copyJson(look)];
+        await c.tryRun('set_scenes', {'from': widget.scene, 'scenes': scenes, 'history': false});
       }
     } while (_again);
     _sending = false;
@@ -987,7 +1074,13 @@ class _LookSheetState extends State<_LookSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _SheetTitle(widget.scene == null ? '필터 · 모든 장면' : '필터 · 이 장면'),
+            _SheetTitle(
+              widget.scene == null
+                  ? '필터 · 모든 장면'
+                  : widget.last == widget.scene
+                  ? '필터 · 이 장면'
+                  : '필터 · 선택한 ${widget.last! - widget.scene! + 1}개 장면',
+            ),
             SizedBox(
               height: 40,
               child: ListView(
@@ -1106,6 +1199,16 @@ class _FrameSheetState extends State<_FrameSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const _SheetTitle('화면'),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('자동 효과 (움직임·전환)'),
+              subtitle: const Text('끄면 사진이 움직이지 않고 장면이 바로 바뀝니다. 모든 장면과 새로 넣는 사진에 적용', style: TextStyle(fontSize: 12)),
+              value: (s['default_motion'] ?? 'Auto') != 'None',
+              onChanged: (on) async {
+                await c.tryRun('set_auto_effects', {'on': on});
+                if (mounted) setState(() => s = copyJson(c.project.settings));
+              },
+            ),
             const Text('비율', style: TextStyle(color: Colors.white70)),
             const SizedBox(height: 6),
             Wrap(

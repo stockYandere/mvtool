@@ -34,8 +34,9 @@ class _LyricsPageState extends State<LyricsPage> {
 
   void _changed() => setState(() {});
 
-  Future<void> _importSrt() async {
-    final f = await Native.pickFile('text');
+  /// Subtitle and text files only, unless [anyFile] (an .srt the phone doesn't recognise).
+  Future<void> _importSrt({bool anyFile = false}) async {
+    final f = await Native.pickFile(anyFile ? 'any' : 'text');
     if (f == null) return;
     try {
       final n = await c.run('import_srt', {'path': f.path});
@@ -112,6 +113,14 @@ class _LyricsPageState extends State<LyricsPage> {
               ],
             ),
           ),
+          if (lyrics.isEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => _importSrt(anyFile: true),
+                child: const Text('SRT 파일이 안 보이면: 모든 파일에서 찾기', style: TextStyle(fontSize: 12)),
+              ),
+            ),
           Expanded(
             child: lyrics.isEmpty
                 ? const Center(

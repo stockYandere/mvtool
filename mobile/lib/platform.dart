@@ -155,7 +155,7 @@ class Native {
   static Future<void> previewPlay(String uri, [int ms = 0]) => _player('previewPlay', {'uri': uri, 'ms': ms});
   static Future<void> previewStop() => _player('previewStop');
 
-  /// [kind] is `audio` or `text`.
+  /// [kind] is `audio`, `text` (subtitles) or `any`.
   static Future<Picked?> pickFile(String kind) async {
     if (!android) {
       final all = _fromEnv(kind == 'audio' ? 'MV_TEST_AUDIO' : 'MV_TEST_TEXT');

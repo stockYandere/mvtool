@@ -12,7 +12,7 @@ import '../engine.dart';
 import '../model.dart';
 import '../platform.dart';
 
-enum Sel { none, scene, audio, overlay, lyric }
+enum Sel { none, scene, range, audio, overlay, lyric }
 
 class EditorController extends ChangeNotifier {
   EditorController(this.engine, this.dir, this.project);
@@ -37,6 +37,11 @@ class EditorController extends ChangeNotifier {
   int? cell;
   int? overlay;
   int? lyric;
+
+  /// Long-press-and-drag selection of consecutive scenes: where it started and
+  /// where the finger is now (either order).
+  int _rangeAnchor = 0;
+  int _rangeEnd = 0;
 
   /// Waveform: loudness 0 – 255 per [peakMs].
   List<int> peaks = const [];
@@ -113,6 +118,11 @@ class EditorController extends ChangeNotifier {
     final n = project.scenes.length;
     if (scene != null && scene! >= n) scene = n == 0 ? null : n - 1;
     if (sel == Sel.scene && scene == null) sel = Sel.none;
+    if (sel == Sel.range) {
+      _rangeAnchor = _rangeAnchor.clamp(0, n - 1);
+      _rangeEnd = _rangeEnd.clamp(0, n - 1);
+      if (n == 0) sel = Sel.none;
+    }
     if (sel == Sel.audio && project.audio == null) sel = Sel.none;
     if (sel == Sel.overlay && project.overlayById(overlay) == null) sel = Sel.none;
     if (sel == Sel.lyric && (lyric == null || lyric! >= project.lyrics.length)) sel = Sel.none;
@@ -128,6 +138,22 @@ class EditorController extends ChangeNotifier {
   }
 
   void deselect() => select(Sel.none);
+
+  /// Selects scenes [anchor] through [end] (inclusive, either order).
+  void selectRange(int anchor, int end) {
+    sel = Sel.range;
+    _rangeAnchor = anchor;
+    _rangeEnd = end;
+    cell = null;
+    notifyListeners();
+  }
+
+  /// The selected scenes as (first, last), inclusive.
+  (int, int)? get range {
+    if (sel != Sel.range) return null;
+    final (a, b) = (_rangeAnchor, _rangeEnd);
+    return a <= b ? (a, b) : (b, a);
+  }
 
   Json? get selectedScene => sel == Sel.scene && scene != null && scene! < project.scenes.length ? project.scenes[scene!] : null;
   Json? get selectedOverlay => sel == Sel.overlay ? project.overlayById(overlay) : null;
@@ -242,6 +268,22 @@ class EditorController extends ChangeNotifier {
   /// (scene, cell) under a tray photo being dragged.
   final dropTarget = ValueNotifier<(int, int)?>(null);
 
+  /// The cut (insert position) on the timeline under a dragged tray photo.
+  final timelineDrop = ValueNotifier<int?>(null);
+
+  /// Set by the timeline: the cut under a screen position, or null when outside it.
+  int? Function(Offset global)? timelineCutAt;
+
+  /// Where a tray photo dropped at [global] would go as a new scene: a cut on the
+  /// timeline, or the first scene when dropped on the preview of an empty project.
+  int? dropCutAt(Offset global) {
+    final cut = timelineCutAt?.call(global);
+    if (cut != null) return cut;
+    final box = previewKey.currentContext?.findRenderObject() as RenderBox?;
+    if (project.scenes.isEmpty && box != null && box.hasSize && (Offset.zero & box.size).contains(box.globalToLocal(global))) return 0;
+    return null;
+  }
+
   /// The cell of the scene shown at the playhead under a screen position.
   (int, int)? cellAt(Offset global) {
     final box = previewKey.currentContext?.findRenderObject() as RenderBox?;
@@ -294,6 +336,7 @@ class EditorController extends ChangeNotifier {
     Native.playerRelease();
     playhead.dispose();
     dropTarget.dispose();
+    timelineDrop.dispose();
     super.dispose();
   }
 }

@@ -1,11 +1,13 @@
 // CapCut-style timeline: the playhead stays in the middle and the tracks slide
 // under it. Drag to scrub, pinch to zoom, tap to select, drag handles to trim.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../model.dart';
 import '../theme.dart';
@@ -62,6 +64,85 @@ class _TimelineState extends State<Timeline> {
   int _editIndex = 0;
   late final Throttle _throttle = Throttle(widget.c);
   double _width = 0;
+
+  // Long-press-and-drag range selection of scenes.
+  int? _rangeAnchor;
+  double _rangeX = 0;
+  Timer? _edgeScroll;
+
+  int? _sceneUnder(double x) {
+    final t = _ms(x).clamp(0, math.max(0, c.project.totalMs - 1)).toInt();
+    return c.project.sceneAt(t);
+  }
+
+  void _rangeStart(LongPressStartDetails d) {
+    final y = d.localPosition.dy;
+    if (y < _scenesTop || y >= _scenesTop + _sceneH) return;
+    final t = _ms(d.localPosition.dx);
+    if (t < 0 || t > c.project.totalMs) return;
+    final i = _sceneUnder(d.localPosition.dx);
+    if (i == null) return;
+    if (c.playing) c.pause();
+    HapticFeedback.selectionClick();
+    _rangeAnchor = i;
+    _rangeX = d.localPosition.dx;
+    c.selectRange(i, i);
+    // Near the edges the track keeps sliding so the selection can grow past the screen.
+    _edgeScroll = Timer.periodic(const Duration(milliseconds: 30), (_) {
+      const edge = 48.0;
+      final dx = _rangeX < edge ? _rangeX - edge : (_rangeX > _width - edge ? _rangeX - (_width - edge) : 0.0);
+      if (dx == 0) return;
+      c.seek(c.playhead.value + (dx * 0.25 / _pxPerMs).round());
+      _rangeExtend();
+    });
+  }
+
+  void _rangeMove(LongPressMoveUpdateDetails d) {
+    _rangeX = d.localPosition.dx;
+    _rangeExtend();
+  }
+
+  void _rangeExtend() {
+    final anchor = _rangeAnchor;
+    final i = _sceneUnder(_rangeX);
+    if (anchor == null || i == null) return;
+    if (c.range != (math.min(anchor, i), math.max(anchor, i))) c.selectRange(anchor, i);
+  }
+
+  void _rangeDone() {
+    _edgeScroll?.cancel();
+    _edgeScroll = null;
+    _rangeAnchor = null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    c.timelineCutAt = _cutAt;
+  }
+
+  @override
+  void dispose() {
+    _edgeScroll?.cancel();
+    if (c.timelineCutAt == _cutAt) c.timelineCutAt = null;
+    super.dispose();
+  }
+
+  /// The cut nearest a screen position over the timeline (where a dropped photo goes).
+  int? _cutAt(Offset global) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final local = box.globalToLocal(global);
+    if (!(Offset.zero & box.size).contains(local)) return null;
+    final p = c.project;
+    if (p.scenes.isEmpty) return 0;
+    final t = _ms(local.dx);
+    if (t <= 0) return 0;
+    if (t >= p.totalMs) return p.scenes.length;
+    final i = p.sceneAt(t)!;
+    final mid = p.sceneStart(i) + (p.scenes[i]['duration_ms'] as int) / 2;
+    return t < mid ? i : i + 1;
+  }
 
   EditorController get c => widget.c;
 
@@ -244,6 +325,10 @@ class _TimelineState extends State<Timeline> {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: (d) => _tap(d.localPosition),
+          onLongPressStart: _rangeStart,
+          onLongPressMoveUpdate: _rangeMove,
+          onLongPressEnd: (_) => _rangeDone(),
+          onLongPressCancel: _rangeDone,
           onScaleStart: _start,
           onScaleUpdate: _update,
           onScaleEnd: (_) => _mode = _Mode.none,
@@ -253,7 +338,9 @@ class _TimelineState extends State<Timeline> {
               height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
               child: Stack(
                 children: [
-                  Positioned.fill(child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, Thumbs.instance])))),
+                  Positioned.fill(
+                    child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, c.timelineDrop, Thumbs.instance]))),
+                  ),
                   // Add photos at the end of the track, like CapCut's "+".
                   ValueListenableBuilder<int>(
                     valueListenable: c.playhead,
@@ -402,6 +489,34 @@ class _TimelinePainter extends CustomPainter {
         );
       }
       if (c.sel == Sel.scene && c.scene == i) _handles(canvas, r);
+    }
+
+    // Where a dragged tray photo would be inserted.
+    final cut = c.timelineDrop.value;
+    if (cut != null) {
+      final x = s._x(p.sceneStart(cut));
+      final mark = Paint()..color = accent;
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x - 2.5, sceneTop - 4, 5, _sceneH + 8), const Radius.circular(3)), mark);
+      canvas.drawCircle(Offset(x, sceneTop + _sceneH / 2), 13, mark);
+      _label(canvas, '+', Offset(x - 5, sceneTop + _sceneH / 2 - 11), size: 18, bold: true);
+    }
+
+    // A range of scenes chosen by long-press and drag: one frame around all of them.
+    final chosen = c.range;
+    if (chosen != null) {
+      final left = s._x(p.sceneStart(chosen.$1));
+      final right = s._x(p.sceneStart(chosen.$2 + 1));
+      final r = Rect.fromLTRB(left, sceneTop, right, sceneTop + _sceneH);
+      canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(6)), Paint()..color = const Color(0x557C5CFF));
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(r, const Radius.circular(6)),
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
+      );
+      final n = chosen.$2 - chosen.$1 + 1;
+      _label(canvas, '$n개 선택', Offset(math.max(left, 0) + 6, sceneTop + 4), size: 12, bold: true);
     }
 
     // Music with its waveform.

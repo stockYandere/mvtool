@@ -14,9 +14,8 @@ import 'timeline.dart';
 import 'tools.dart';
 
 class EditorPage extends StatefulWidget {
-  const EditorPage({super.key, required this.controller, this.startWithPicker = false});
+  const EditorPage({super.key, required this.controller});
   final EditorController controller;
-  final bool startWithPicker;
 
   @override
   State<EditorPage> createState() => _EditorPageState();
@@ -30,9 +29,6 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     c.addListener(_changed);
-    if (widget.startWithPicker) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => tools.addPhotos());
-    }
   }
 
   @override
@@ -92,7 +88,7 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
                   flex: 11,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Preview(c: c, onFillCell: tools.fillCells),
+                    child: Preview(c: c, onFillCell: tools.fillCells, onAddPhotos: tools.addPhotos, onAddMusic: tools.addMusic),
                   ),
                 ),
                 if (c.trayVisible) PhotoTray(c: c, onAdd: tools.addToTray),

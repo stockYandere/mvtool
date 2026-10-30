@@ -135,7 +135,7 @@ class _HomePageState extends State<HomePage> {
     final c = await EditorController.open(widget.engine, dir);
     await c.save();
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorPage(controller: c, startWithPicker: true)));
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorPage(controller: c)));
     c.dispose();
     _load();
   }

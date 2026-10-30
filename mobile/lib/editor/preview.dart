@@ -38,11 +38,15 @@ class Throttle {
 }
 
 class Preview extends StatefulWidget {
-  const Preview({super.key, required this.c, required this.onFillCell});
+  const Preview({super.key, required this.c, required this.onFillCell, required this.onAddPhotos, required this.onAddMusic});
   final EditorController c;
 
   /// Tapped "+" on an empty cell: (scene, cell).
   final void Function(int scene, int cell) onFillCell;
+
+  /// The start buttons of an empty project.
+  final VoidCallback onAddPhotos;
+  final VoidCallback onAddMusic;
 
   @override
   State<Preview> createState() => _PreviewState();
@@ -241,14 +245,21 @@ class _PreviewState extends State<Preview> {
                 children: [
                   const ColoredBox(color: Colors.black),
                   if (_image != null) RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
-                  if (p.scenes.isEmpty)
-                    const Center(
-                      child: Text(
-                        '아래 [사진] 버튼으로\n사진을 넣어 주세요',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white54),
-                      ),
-                    ),
+                  if (p.scenes.isEmpty) _startPanel(),
+                  // A tray photo over an empty project: it becomes the first scene.
+                  ValueListenableBuilder<int?>(
+                    valueListenable: c.timelineDrop,
+                    builder: (context, cut, _) => cut == null || p.scenes.isNotEmpty
+                        ? const SizedBox.shrink()
+                        : IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: const Color(0x407C5CFF),
+                                border: Border.all(color: const Color(0xFF7C5CFF), width: 4),
+                              ),
+                            ),
+                          ),
+                  ),
                   if (!c.playing) ..._emptyCells(size),
                   // Where a tray photo being dragged would land.
                   ValueListenableBuilder<(int, int)?>(
@@ -281,6 +292,33 @@ class _PreviewState extends State<Preview> {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+
+  /// An empty project: start with photos or with the music, in either order.
+  Widget _startPanel() {
+    final music = c.project.audioMedia()?['name'] as String?;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('무엇부터 넣을까요?', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 14),
+            FilledButton.icon(onPressed: widget.onAddPhotos, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('사진 넣기')),
+            const SizedBox(height: 10),
+            music == null
+                ? OutlinedButton.icon(onPressed: widget.onAddMusic, icon: const Icon(Icons.music_note_outlined), label: const Text('음악 넣기'))
+                : Text(
+                    '♪ $music',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+          ],
         ),
       ),
     );

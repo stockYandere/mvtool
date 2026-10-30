@@ -61,8 +61,9 @@ impl Project {
     }
 
     /// Puts a photo into a cell with the default framing (fill, no zoom, centred,
-    /// automatic motion), replacing whatever was there.
+    /// the project's default motion), replacing whatever was there.
     pub fn place_photo(&mut self, index: usize, cell: usize, media: MediaId) -> bool {
+        let fresh = self.new_cell(media);
         let Some(scene) = self.scenes.get_mut(index) else { return false };
         if cell >= scene.template.cell_count() {
             return false;
@@ -70,7 +71,7 @@ impl Project {
         if scene.cells.len() <= cell {
             scene.cells.resize_with(cell + 1, Cell::default);
         }
-        scene.cells[cell] = Cell::with_media(media);
+        scene.cells[cell] = fresh;
         true
     }
 }
@@ -130,5 +131,25 @@ mod tests {
         edit(&mut p, |p| p.add_to_photo_tray(&[ids[2], ids[3]]));
         assert_eq!(p.photo_tray, Some(vec![ids[3], ids[0], ids[1]]));
         assert!(!p.place_photo(0, 1, ids[3]));
+    }
+
+    #[test]
+    fn regroup_range_keeps_the_rest_and_the_timing() {
+        let mut p = Project::new(100, 100);
+        p.settings.default_motion = crate::Motion::None;
+        let ids = photos(&mut p, &["a", "b", "c", "d", "e"]);
+        p.insert_images(0, &ids, Template::Single);
+        assert!(p.scenes.iter().all(|s| s.cells[0].motion == crate::Motion::None), "new photos use the default motion");
+        for (i, ms) in [1000, 1000, 1000, 1500, 2000].into_iter().enumerate() {
+            p.set_scene_duration(i, ms);
+        }
+        let r = p.regroup_range(1, 3, Template::Rows3);
+        assert_eq!(r, 1..2);
+        assert_eq!(p.scenes.len(), 3);
+        assert_eq!(p.scenes[1].cells.iter().map(|c| c.media.unwrap()).collect::<Vec<_>>(), &ids[1..4]);
+        assert_eq!(p.scenes[1].duration_ms, 3500, "the range keeps its length");
+        assert_eq!(p.scenes[0].template, Template::Single);
+        assert_eq!(p.scenes[2].template, Template::Single);
+        assert_eq!(p.scene_start_ms(2), 4500, "later scenes keep their timing");
     }
 }

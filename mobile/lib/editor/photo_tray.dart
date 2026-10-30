@@ -1,6 +1,7 @@
 // The photo tray under the preview: photos of the project that sit in no cell.
-// Swipe sideways to scroll; drag a photo up onto a cell of the preview to put it
-// there (an occupied cell swaps, its photo comes back to the tray).
+// Swipe sideways to scroll. Drag a photo up onto a cell of the preview (an
+// occupied cell swaps, its photo comes back to the tray) or down onto the
+// timeline (a new scene at that cut). A tap fills the next empty cell.
 
 import 'dart:io';
 
@@ -76,7 +77,6 @@ class _TrayPhoto extends StatefulWidget {
 class _TrayPhotoState extends State<_TrayPhoto> {
   OverlayEntry? _ghost;
   final _finger = ValueNotifier<Offset>(Offset.zero);
-  Offset _start = Offset.zero;
 
   EditorController get c => widget.c;
 
@@ -124,23 +124,58 @@ class _TrayPhotoState extends State<_TrayPhoto> {
 
   void _move(Offset at) {
     _finger.value = at;
-    // The fingertip, not the photo's centre, decides the cell.
-    c.dropTarget.value = c.cellAt(at);
+    // The fingertip, not the photo's centre, decides the target: a cell of the
+    // preview, or else a cut on the timeline.
+    final cell = c.cellAt(at);
+    c.dropTarget.value = cell;
+    c.timelineDrop.value = cell == null ? c.dropCutAt(at) : null;
+  }
+
+  void _error(String e) {
+    if (mounted) toast(context, e);
   }
 
   Future<void> _drop() async {
     final target = c.dropTarget.value;
+    final cut = c.timelineDrop.value;
     _clear();
-    if (target == null) return;
-    await c.tryRun('tray_place', {'media': widget.media, 'scene': target.$1, 'cell': target.$2}, (e) {
-      if (mounted) toast(context, e);
-    });
+    if (target != null) {
+      await c.tryRun('tray_place', {'media': widget.media, 'scene': target.$1, 'cell': target.$2}, _error);
+    } else if (cut != null) {
+      await _insert(cut);
+    }
+  }
+
+  /// A new one-photo scene at cut [at]; the playhead moves onto it.
+  Future<void> _insert(int at) async {
+    final i = await c.tryRun('tray_insert', {'media': widget.media, 'at': at}, _error);
+    if (i is int) c.seek(c.project.sceneStart(i));
+  }
+
+  /// A tap puts the photo in the first empty cell of the scene on screen, or
+  /// else as a new scene right after it.
+  Future<void> _tap() async {
+    if (c.playing) c.pause();
+    final p = c.project;
+    final i = p.sceneAt(c.playhead.value);
+    if (i == null) return _insert(0);
+    final scene = p.scenes[i];
+    final cells = (scene['cells'] as List).cast<Json>();
+    final n = templateCells[scene['template']] ?? 1;
+    for (var k = 0; k < n; k++) {
+      if (k >= cells.length || cells[k]['media'] == null) {
+        await c.tryRun('tray_place', {'media': widget.media, 'scene': i, 'cell': k}, _error);
+        return;
+      }
+    }
+    await _insert(i + 1);
   }
 
   void _clear() {
     _ghost?.remove();
     _ghost = null;
     c.dropTarget.value = null;
+    c.timelineDrop.value = null;
     if (mounted) setState(() {});
   }
 
@@ -156,16 +191,11 @@ class _TrayPhotoState extends State<_TrayPhoto> {
   Widget build(BuildContext context) {
     return GestureDetector(
       // Vertical drags win over the list's sideways scroll only when the finger
-      // moves more up/down than sideways; only upward drags pick the photo.
-      onVerticalDragStart: (d) => _start = d.globalPosition,
-      onVerticalDragUpdate: (d) {
-        if (_ghost == null) {
-          if (d.globalPosition.dy >= _start.dy) return;
-          _pick(d.globalPosition);
-        }
-        _move(d.globalPosition);
-      },
-      onVerticalDragEnd: (_) => _ghost == null ? null : _drop(),
+      // moves more up/down than sideways; then the photo is picked at once.
+      onTap: _tap,
+      onVerticalDragStart: (d) => _pick(d.globalPosition),
+      onVerticalDragUpdate: (d) => _move(d.globalPosition),
+      onVerticalDragEnd: (_) => _drop(),
       onVerticalDragCancel: _clear,
       child: Padding(
         padding: const EdgeInsets.only(right: 6),
