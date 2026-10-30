@@ -81,6 +81,7 @@ class EditorController extends ChangeNotifier {
         canRedo = false;
       }
       _fixSelection();
+      traySelection = traySelection.where(tray.contains).toList();
       if (playhead.value > total) playhead.value = total;
       _scheduleSave();
       notifyListeners();
@@ -252,6 +253,14 @@ class EditorController extends ChangeNotifier {
 
   /// Photos in no cell, in arrival order (kept by the engine, saved in the project).
   List<int> get tray => ((project['photo_tray'] as List?) ?? const []).cast<int>();
+
+  /// Tray photos chosen together (long-press and drag in the tray), in order.
+  List<int> traySelection = const [];
+
+  void selectTray(List<int> ids) {
+    traySelection = ids;
+    notifyListeners();
+  }
 
   /// The tray under the preview is shown; remembered per project.
   bool get trayVisible => (_meta['tray'] as bool?) ?? true;

@@ -30,6 +30,22 @@ class _Saved {
 
 class _HomePageState extends State<HomePage> {
   List<_Saved> _projects = [];
+
+  /// Projects chosen with a long press, to delete several at once.
+  Set<String> _chosen = {};
+
+  void _toggle(_Saved p) => setState(() => _chosen = _chosen.contains(p.dir.path) ? (_chosen.toSet()..remove(p.dir.path)) : {..._chosen, p.dir.path});
+
+  Future<void> _deleteChosen() async {
+    final ok = await confirm(context, '프로젝트 ${_chosen.length}개를 삭제할까요?', '삭제');
+    if (!ok) return;
+    for (final p in _projects.where((p) => _chosen.contains(p.dir.path))) {
+      p.dir.deleteSync(recursive: true);
+    }
+    setState(() => _chosen = {});
+    _load();
+  }
+
   Directory? _root;
 
   @override
@@ -183,9 +199,18 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
-      ),
+      appBar: _chosen.isEmpty
+          ? AppBar(
+              title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
+            )
+          : AppBar(
+              leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _chosen = {})),
+              title: Text('${_chosen.length}개 선택'),
+              actions: [
+                TextButton(onPressed: () => setState(() => _chosen = {for (final p in _projects) p.dir.path}), child: const Text('전체')),
+                IconButton(tooltip: '삭제', icon: const Icon(Icons.delete_outline), onPressed: _deleteChosen),
+              ],
+            ),
       body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
@@ -260,8 +285,12 @@ class _HomePageState extends State<HomePage> {
                   '${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
                   style: const TextStyle(color: Colors.white54, fontSize: 12),
                 ),
-                trailing: IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p)),
-                onTap: () => _open(p.dir),
+                selected: _chosen.contains(p.dir.path),
+                trailing: _chosen.isEmpty
+                    ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
+                    : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
+                onTap: () => _chosen.isEmpty ? _open(p.dir) : _toggle(p),
+                onLongPress: () => _toggle(p),
               );
             },
           ),

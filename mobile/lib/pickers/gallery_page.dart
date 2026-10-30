@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../drag_select.dart';
 import '../platform.dart';
 import '../theme.dart';
 
@@ -70,6 +71,45 @@ class _GalleryPageState extends State<GalleryPage> {
   Album? _album;
   List<String> _photos = [];
   final _selected = <String>[];
+
+  // Long-press-and-drag selection over the photo grid.
+  final _grid = ScrollController();
+  double _gridWidth = 0;
+  List<String> _dragBase = [];
+  bool _dragRemoving = false;
+
+  static const _columns = 4;
+  static const _gap = 2.0;
+
+  /// The photo under a point of the grid (the last one below the end).
+  int? _photoAt(Offset local) {
+    if (_photos.isEmpty || _gridWidth == 0) return null;
+    final tile = (_gridWidth - _gap * 2 - _gap * (_columns - 1)) / _columns;
+    final col = ((local.dx - _gap) / (tile + _gap)).floor().clamp(0, _columns - 1);
+    final row = ((local.dy + _grid.offset - _gap) / (tile + _gap)).floor();
+    if (row < 0) return 0;
+    return (row * _columns + col).clamp(0, _photos.length - 1);
+  }
+
+  void _dragStart(int i) {
+    _dragBase = List.of(_selected);
+    _dragRemoving = _selected.contains(_photos[i]);
+    _dragTo(i, i);
+  }
+
+  void _dragTo(int anchor, int i) => setState(() {
+    final next = dragSelection(_dragBase, _photos, anchor, i, _dragRemoving);
+    _selected
+      ..clear()
+      ..addAll(next);
+  });
+
+  @override
+  void dispose() {
+    _grid.dispose();
+    super.dispose();
+  }
+
   bool _importing = false;
 
   @override
@@ -262,9 +302,10 @@ class _GalleryPageState extends State<GalleryPage> {
 
   Widget _photoGrid() {
     if (_photos.isEmpty) return const Center(child: CircularProgressIndicator());
-    return GridView.builder(
-      padding: const EdgeInsets.all(2),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4, crossAxisSpacing: 2, mainAxisSpacing: 2),
+    final grid = GridView.builder(
+      controller: _grid,
+      padding: const EdgeInsets.all(_gap),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: _columns, crossAxisSpacing: _gap, mainAxisSpacing: _gap),
       itemCount: _photos.length,
       itemBuilder: (context, i) {
         final uri = _photos[i];
@@ -295,6 +336,13 @@ class _GalleryPageState extends State<GalleryPage> {
             ],
           ),
         );
+      },
+    );
+    if (!widget.multiple) return grid;
+    return LayoutBuilder(
+      builder: (context, box) {
+        _gridWidth = box.maxWidth;
+        return DragSelect(scroll: _grid, indexAt: _photoAt, onStart: _dragStart, onRange: _dragTo, child: grid);
       },
     );
   }

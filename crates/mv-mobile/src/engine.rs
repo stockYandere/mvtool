@@ -65,6 +65,14 @@ fn set_auto_effects(p: &mut Project, on: bool) {
     }
 }
 
+/// `media`: one photo id or a list of them.
+fn media_list(cmd: &Value) -> Result<Vec<u32>, String> {
+    match cmd.get("media") {
+        Some(Value::Array(_)) => arg(cmd, "media"),
+        _ => Ok(vec![arg(cmd, "media")?]),
+    }
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -305,14 +313,41 @@ impl Engine {
                 })
             }
             "tray_insert" => {
-                // A tray photo dropped on the timeline: a new one-photo scene at cut `at`.
-                let (media, at): (u32, usize) = (arg(cmd, "media")?, arg(cmd, "at")?);
+                // Tray photos dropped on the timeline: one-photo scenes at cut `at`, in order.
+                let at: usize = arg(cmd, "at")?;
+                let ids = media_list(cmd)?;
                 self.edit(cmd, |p| {
-                    if p.media(media).is_none() {
+                    if ids.iter().any(|&id| p.media(id).is_none()) {
                         return Err("사진을 찾을 수 없습니다".into());
                     }
                     let at = at.min(p.scenes.len());
-                    Ok(json!(p.insert_images(at, &[media], Template::Single).start))
+                    Ok(json!(p.insert_images(at, &ids, Template::Single).start))
+                })
+            }
+            "tray_fill" => {
+                // Several tray photos dropped on a cell: that cell first, then the
+                // scene's empty cells; the rest become scenes of the same layout after it.
+                let (index, first): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);
+                let ids = media_list(cmd)?;
+                self.edit(cmd, |p| {
+                    if ids.iter().any(|&id| p.media(id).is_none()) {
+                        return Err("사진을 찾을 수 없습니다".into());
+                    }
+                    let scene = p.scenes.get(index).ok_or("no scene")?;
+                    let (template, duration) = (scene.template, scene.duration_ms);
+                    let empty = |k: usize| scene.cells.get(k).is_none_or(|c| c.media.is_none());
+                    let mut targets: Vec<usize> = (first..template.cell_count()).take(1).collect();
+                    targets.extend((0..template.cell_count()).filter(|&k| k != first && empty(k)));
+                    let mut rest = ids.into_iter();
+                    for (k, id) in targets.into_iter().zip(rest.by_ref()) {
+                        p.place_photo(index, k, id);
+                    }
+                    let rest: Vec<_> = rest.collect();
+                    let added = p.insert_images(index + 1, &rest, template);
+                    for s in &mut p.scenes[added.clone()] {
+                        s.duration_ms = duration;
+                    }
+                    Ok(json!(added.len()))
                 })
             }
             "tray_place" => {
@@ -708,6 +743,25 @@ mod tests {
         assert_eq!(r["result"], 0);
         assert_eq!(e.project().scenes.len(), 2);
         assert!(e.project().photo_tray.clone().unwrap().is_empty());
+    }
+
+    #[test]
+    fn several_tray_photos_at_once() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"], "template": "Rows3" }));
+        run(&e, json!({ "op": "tray_add", "paths": ["/b.jpg", "/c.jpg", "/d.jpg", "/e.jpg", "/f.jpg"] }));
+        let ids = e.project().photo_tray.clone().unwrap();
+        let r = run(&e, json!({ "op": "tray_fill", "media": [ids[0], ids[1], ids[2]], "scene": 0, "cell": 1 }));
+        assert_eq!(r["result"], 1, "the third photo starts a new scene");
+        let p = e.project();
+        assert_eq!(p.scenes[0].cells.iter().map(|c| c.media).collect::<Vec<_>>(), [p.scenes[0].cells[0].media, Some(ids[0]), Some(ids[1])]);
+        assert_eq!(p.scenes[1].cells[0].media, Some(ids[2]));
+        run(&e, json!({ "op": "tray_insert", "media": [ids[3], ids[4]], "at": 0 }));
+        assert_eq!(e.project().scenes.len(), 4);
+        assert!(e.project().photo_tray.clone().unwrap().is_empty());
+        run(&e, json!({ "op": "undo" }));
+        assert_eq!(e.project().photo_tray.clone().unwrap(), vec![ids[3], ids[4]]);
     }
 
     #[test]

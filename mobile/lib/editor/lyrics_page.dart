@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../drag_select.dart';
 import '../engine.dart';
 import '../model.dart';
 import '../platform.dart';
@@ -20,6 +21,40 @@ class LyricsPage extends StatefulWidget {
 class _LyricsPageState extends State<LyricsPage> {
   EditorController get c => widget.c;
 
+  // Lines chosen by long-press and drag (indices), to delete several at once.
+  List<int> _chosen = [];
+  List<int> _dragBase = [];
+  bool _dragRemoving = false;
+  final _list = ScrollController();
+  static const _row = 56.0;
+
+  int? _lineAt(Offset local) {
+    final n = c.project.lyrics.length;
+    if (n == 0) return null;
+    return ((local.dy + _list.offset) / _row).floor().clamp(0, n - 1);
+  }
+
+  void _dragStart(int i) {
+    _dragBase = List.of(_chosen);
+    _dragRemoving = _chosen.contains(i);
+    _dragTo(i, i);
+  }
+
+  void _dragTo(int anchor, int i) {
+    final all = List.generate(c.project.lyrics.length, (k) => k);
+    setState(() => _chosen = dragSelection(_dragBase, all, anchor, i, _dragRemoving));
+  }
+
+  Future<void> _deleteChosen() async {
+    final drop = _chosen.toSet();
+    final lyrics = [
+      for (final (i, x) in c.project.lyrics.indexed)
+        if (!drop.contains(i)) copyJson(x),
+    ];
+    setState(() => _chosen = []);
+    await c.tryRun('set_lyrics', {'lyrics': lyrics});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -29,6 +64,7 @@ class _LyricsPageState extends State<LyricsPage> {
   @override
   void dispose() {
     c.removeListener(_changed);
+    _list.dispose();
     super.dispose();
   }
 
@@ -70,6 +106,8 @@ class _LyricsPageState extends State<LyricsPage> {
     await c.tryRun('set_lyrics', {'lyrics': lyrics});
   }
 
+  void _toggle(int i) => setState(() => _chosen = _chosen.contains(i) ? (_chosen.toList()..remove(i)) : [..._chosen, i]);
+
   Future<void> _delete(int i) async {
     final lyrics = [for (final x in c.project.lyrics) copyJson(x)]..removeAt(i);
     await c.tryRun('set_lyrics', {'lyrics': lyrics});
@@ -79,24 +117,33 @@ class _LyricsPageState extends State<LyricsPage> {
   Widget build(BuildContext context) {
     final lyrics = c.project.lyrics;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('가사'),
-        actions: [
-          IconButton(
-            tooltip: '자막 모양',
-            icon: const Icon(Icons.text_fields),
-            onPressed: () async {
-              await c.checkpoint();
-              if (!context.mounted) return;
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => SubtitleSheet(c: c),
-              );
-            },
-          ),
-        ],
-      ),
+      appBar: _chosen.isNotEmpty
+          ? AppBar(
+              leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _chosen = [])),
+              title: Text('${_chosen.length}줄 선택'),
+              actions: [
+                TextButton(onPressed: () => setState(() => _chosen = List.generate(c.project.lyrics.length, (k) => k)), child: const Text('전체')),
+                IconButton(tooltip: '삭제', icon: const Icon(Icons.delete_outline), onPressed: _deleteChosen),
+              ],
+            )
+          : AppBar(
+              title: const Text('가사'),
+              actions: [
+                IconButton(
+                  tooltip: '자막 모양',
+                  icon: const Icon(Icons.text_fields),
+                  onPressed: () async {
+                    await c.checkpoint();
+                    if (!context.mounted) return;
+                    showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      builder: (_) => SubtitleSheet(c: c),
+                    );
+                  },
+                ),
+              ],
+            ),
       body: Column(
         children: [
           Padding(
@@ -130,35 +177,54 @@ class _LyricsPageState extends State<LyricsPage> {
                       style: TextStyle(color: Colors.white54, height: 1.6),
                     ),
                   )
-                : ListView.builder(
-                    itemCount: lyrics.length,
-                    itemBuilder: (context, i) {
-                      final l = lyrics[i];
-                      return Dismissible(
-                        key: ValueKey('${l['start_ms']}-$i-${l['text']}'),
-                        direction: DismissDirection.endToStart,
-                        background: Container(
-                          color: Colors.red.shade900,
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.only(right: 20),
-                          child: const Icon(Icons.delete),
-                        ),
-                        onDismissed: (_) => _delete(i),
-                        child: ListTile(
-                          dense: true,
-                          leading: TextButton(
-                            onPressed: () {
-                              c.seek(l['start_ms'] as int);
-                              c.select(Sel.lyric, lyric: i);
-                              Navigator.pop(context);
-                            },
-                            child: Text(formatTime(l['start_ms'] as int, tenths: true)),
+                : DragSelect(
+                    scroll: _list,
+                    indexAt: _lineAt,
+                    onStart: _dragStart,
+                    onRange: _dragTo,
+                    child: ListView.builder(
+                      controller: _list,
+                      itemExtent: _row,
+                      itemCount: lyrics.length,
+                      itemBuilder: (context, i) {
+                        final l = lyrics[i];
+                        if (_chosen.isNotEmpty) {
+                          final on = _chosen.contains(i);
+                          return ListTile(
+                            dense: true,
+                            selected: on,
+                            leading: Checkbox(value: on, onChanged: (_) => _toggle(i)),
+                            title: Text(l['text'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(formatTime(l['start_ms'] as int, tenths: true)),
+                            onTap: () => _toggle(i),
+                          );
+                        }
+                        return Dismissible(
+                          key: ValueKey('${l['start_ms']}-$i-${l['text']}'),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            color: Colors.red.shade900,
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.only(right: 20),
+                            child: const Icon(Icons.delete),
                           ),
-                          title: Text(l['text'] as String),
-                          onTap: () => _edit(i),
-                        ),
-                      );
-                    },
+                          onDismissed: (_) => _delete(i),
+                          child: ListTile(
+                            dense: true,
+                            leading: TextButton(
+                              onPressed: () {
+                                c.seek(l['start_ms'] as int);
+                                c.select(Sel.lyric, lyric: i);
+                                Navigator.pop(context);
+                              },
+                              child: Text(formatTime(l['start_ms'] as int, tenths: true)),
+                            ),
+                            title: Text(l['text'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            onTap: () => _edit(i),
+                          ),
+                        );
+                      },
+                    ),
                   ),
           ),
           if (lyrics.isNotEmpty && c.project.scenes.isNotEmpty)
