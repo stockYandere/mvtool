@@ -198,6 +198,16 @@ impl Engine {
                 Ok(json!({}))
             }
             "srt_text" => Ok(json!({ "result": srt::write_srt(&self.project().lyrics) })),
+            "system_fonts" => {
+                // Scanning reads font files: once per run is enough.
+                static FONTS: std::sync::OnceLock<Vec<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
+                let fonts = FONTS.get_or_init(mv_render::korean_system_fonts);
+                Ok(json!({ "result": fonts.iter().map(|(n, p)| json!({ "name": n, "path": p })).collect::<Vec<_>>() }))
+            }
+            "font_name" => {
+                let path: String = arg(cmd, "path")?;
+                Ok(json!({ "result": mv_render::korean_font_name(Path::new(&path)) }))
+            }
             "audio_info" => {
                 let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
                 let peaks: Vec<u8> = song.data.peaks(50).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
@@ -301,6 +311,28 @@ impl Engine {
                 let on: bool = arg(cmd, "on")?;
                 self.edit(cmd, |p| {
                     set_auto_effects(p, on);
+                    Ok(Value::Null)
+                })
+            }
+            "audio_split" => {
+                let t: u64 = arg(cmd, "t")?;
+                self.edit(cmd, |p| Ok(json!(p.split_audio(t))))
+            }
+            "audio_remove_part" => {
+                let index: usize = arg(cmd, "index")?;
+                self.edit(cmd, |p| Ok(json!(p.remove_audio_part(index))))
+            }
+            "audio_trim" => {
+                let (start, t): (bool, u64) = (arg(cmd, "start")?, arg(cmd, "t")?);
+                self.edit(cmd, |p| Ok(json!(p.trim_audio(start, t))))
+            }
+            "reorder_photos" => {
+                let (from, to): (usize, usize) = (arg(cmd, "from")?, arg(cmd, "to")?);
+                let order: Vec<u32> = arg(cmd, "order")?;
+                self.edit(cmd, |p| {
+                    if !p.reorder_photos(from, to, &order) {
+                        return Err("사진 목록이 바뀌었습니다. 다시 열어 주세요".into());
+                    }
                     Ok(Value::Null)
                 })
             }

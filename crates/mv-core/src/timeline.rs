@@ -1,6 +1,6 @@
 //! Time queries over the magnetic main track.
 
-use crate::model::{AudioTrack, Lyric, Media, Project};
+use crate::model::{AudioPart, AudioTrack, Lyric, Media, Project};
 
 impl Project {
     /// Length of the video: the scenes, back to back.
@@ -54,11 +54,44 @@ impl Project {
     }
 
     /// Timeline range `(start, end)` the music covers, if known.
+    /// The stretches of the music file that play, in order (never empty while
+    /// there is music with a known length).
+    pub fn audio_parts(&self) -> Vec<AudioPart> {
+        let Some((a, m)) = self.audio_track() else { return Vec::new() };
+        let Some(duration) = m.duration_ms else { return Vec::new() };
+        if a.parts.is_empty() {
+            let available = duration.saturating_sub(a.source_start_ms);
+            let len = a.length_ms.map_or(available, |l| l.min(available));
+            return vec![AudioPart { start_ms: a.source_start_ms, end_ms: a.source_start_ms + len }];
+        }
+        a.parts
+            .iter()
+            .map(|p| AudioPart { start_ms: p.start_ms.min(duration), end_ms: p.end_ms.min(duration) })
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
     pub fn audio_range(&self) -> Option<(u64, u64)> {
-        let (a, m) = self.audio_track()?;
-        let available = m.duration_ms?.saturating_sub(a.source_start_ms);
-        let len = a.length_ms.map_or(available, |l| l.min(available));
+        let a = self.audio.as_ref()?;
+        self.audio_track()?.1.duration_ms?;
+        let len: u64 = self.audio_parts().iter().map(AudioPart::len).sum();
         Some((a.timeline_start_ms, a.timeline_start_ms + len))
+    }
+
+    /// Where in the music file the timeline time `t` plays, and which part that is.
+    pub fn audio_source_at(&self, t: u64) -> Option<(usize, u64)> {
+        let (start, end) = self.audio_range()?;
+        if t < start || t >= end {
+            return None;
+        }
+        let mut at = start;
+        for (i, p) in self.audio_parts().iter().enumerate() {
+            if t < at + p.len() {
+                return Some((i, p.start_ms + (t - at)));
+            }
+            at += p.len();
+        }
+        None
     }
 }
 

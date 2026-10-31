@@ -356,11 +356,40 @@ pub struct AudioTrack {
     pub fade_out_ms: u64,
     /// Fade-in at the start of the music.
     pub fade_in_ms: u64,
+    /// The pieces of the file that play, back to back, after parts were cut out.
+    /// Empty: one piece from `source_start_ms` for `length_ms` (or to the end).
+    pub parts: Vec<AudioPart>,
 }
 
 impl Default for AudioTrack {
     fn default() -> Self {
-        AudioTrack { media: 0, source_start_ms: 0, timeline_start_ms: 0, length_ms: None, volume: 1.0, fade_out_ms: 1500, fade_in_ms: 0 }
+        AudioTrack {
+            media: 0,
+            source_start_ms: 0,
+            timeline_start_ms: 0,
+            length_ms: None,
+            volume: 1.0,
+            fade_out_ms: 1500,
+            fade_in_ms: 0,
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// A kept stretch of the music file, in file time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioPart {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+impl AudioPart {
+    pub fn len(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 

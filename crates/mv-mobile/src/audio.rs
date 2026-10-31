@@ -74,8 +74,8 @@ pub fn decode(path: &Path) -> Result<AudioData, String> {
 /// volume, fade out at the end of the video, silence after).
 pub struct Mixdown<'a> {
     audio: &'a AudioData,
-    /// Source frame where the music starts.
-    source_start: usize,
+    /// The kept pieces of the song in play order: (offset from `start`, source frame, length).
+    parts: Vec<(usize, usize, usize)>,
     /// Timeline frame where it starts and ends.
     start: usize,
     end: usize,
@@ -91,11 +91,21 @@ impl<'a> Mixdown<'a> {
         let (start_ms, end_ms) = project.audio_range()?;
         let rate = audio.sample_rate as u64;
         let frames = |ms: u64| (ms * rate / 1000) as usize;
+        let mut at = 0;
+        let parts = project
+            .audio_parts()
+            .iter()
+            .map(|p| {
+                let part = (at, frames(p.start_ms), frames(p.len()));
+                at += part.2;
+                part
+            })
+            .collect();
         let total_ms = project.total_ms();
         let end_ms = end_ms.min(total_ms);
         Some(Mixdown {
             audio,
-            source_start: frames(track.source_start_ms),
+            parts,
             start: frames(start_ms),
             end: frames(end_ms),
             total: frames(total_ms),
@@ -127,7 +137,22 @@ impl<'a> Mixdown<'a> {
         if self.fade_out > 0 && left < self.fade_out {
             g *= left as f32 / self.fade_out as f32;
         }
+        // A 10 ms dip at each cut so joined pieces don't click.
+        let join = (self.audio.sample_rate as usize / 100).max(1);
+        if let Some(d) = self.parts.iter().skip(1).map(|p| since.abs_diff(p.0)).min()
+            && d < join
+        {
+            g *= d as f32 / join as f32;
+        }
         g
+    }
+
+    /// The source frame playing at timeline frame `f` (inside the music).
+    fn source(&self, f: usize) -> Option<usize> {
+        let off = f.checked_sub(self.start)?;
+        let i = self.parts.partition_point(|p| p.0 <= off).checked_sub(1)?;
+        let (at, src, len) = self.parts[i];
+        (off < at + len).then(|| src + off - at)
     }
 
     /// Writes frames from `first` on as little-endian i16 pairs; returns how many frames were written.
@@ -136,8 +161,8 @@ impl<'a> Mixdown<'a> {
         for (i, chunk) in out.chunks_exact_mut(4).take(n).enumerate() {
             let f = first + i;
             let g = self.gain(f);
-            let (l, r) = if g > 0.0 {
-                let src = (self.source_start + f - self.start) * 2;
+            let (l, r) = if let Some(src) = self.source(f).filter(|_| g > 0.0) {
+                let src = src * 2;
                 let s = &self.audio.samples;
                 (s.get(src).copied().unwrap_or(0.0) * g, s.get(src + 1).copied().unwrap_or(0.0) * g)
             } else {
@@ -185,6 +210,27 @@ mod tests {
         assert!(fading.0 > 7000 && fading.0 < 9000, "half way through the fade: {fading:?}");
         let mut tail = [1u8; 400];
         assert_eq!(m.fill(3950, &mut tail), 50, "stops at the end of the video");
+    }
+
+    #[test]
+    fn mixdown_follows_cut_parts() {
+        let mut p = Project::new(100, 100);
+        let img = p.add_media("a", "/a.png", MediaKind::Image, None);
+        p.insert_images(0, &[img], Template::Single);
+        p.set_scene_duration(0, 3000);
+        let song = p.add_media("s", "/s.mp3", MediaKind::Audio, Some(4000));
+        p.audio = Some(AudioTrack { media: song, fade_out_ms: 0, ..AudioTrack::default() });
+        p.split_audio(1000);
+        p.split_audio(2000);
+        p.remove_audio_part(1);
+        // A song whose sample value is its own second (0.0, 0.1, 0.2, 0.3).
+        let rate = 1000;
+        let audio = AudioData { sample_rate: rate, channels: 2, samples: (0..4000).flat_map(|i| [(i / 1000) as f32 / 10.0; 2]).collect() };
+        let m = Mixdown::new(&p, &audio).unwrap();
+        let at = |f: usize| sample(&m, f).0;
+        assert_eq!(at(500), 0);
+        assert_eq!(at(1500), (0.2f32 * 32767.0).round() as i16, "second 1-2 was cut, so 2 s plays at 1 s");
+        assert!(at(1000) < at(1500), "softened at the join");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 // Read helpers over the project JSON the engine returns, and Korean labels
 // for its enums (the same names as the desktop editor).
 
+import 'dart:math' as math;
+
 typedef Json = Map<String, dynamic>;
 
 const templates = <String, String>{
@@ -151,14 +153,58 @@ extension ProjectJson on Json {
   Json? audioMedia() => mediaById(audio?['media'] as int?);
 
   /// `(start, end)` of the music on the timeline.
-  (int, int)? audioRange() {
+  /// The kept stretches of the music file `(start, end)`, in play order (same rule as the engine).
+  List<(int, int)> audioParts() {
     final a = audio;
     final m = audioMedia();
-    if (a == null || m == null) return null;
+    if (a == null || m == null) return const [];
+    final duration = (m['duration_ms'] as int?) ?? 0;
+    final parts = ((a['parts'] as List?) ?? const []).cast<Json>();
+    if (parts.isEmpty) {
+      final from = a['source_start_ms'] as int;
+      final available = math.max(0, duration - from);
+      final length = math.min((a['length_ms'] as int?) ?? available, available);
+      return [(from, from + length)];
+    }
+    return [
+      for (final p in parts)
+        if (math.min(p['end_ms'] as int, duration) > math.min(p['start_ms'] as int, duration))
+          (math.min(p['start_ms'] as int, duration), math.min(p['end_ms'] as int, duration)),
+    ];
+  }
+
+  /// `(start, end)` of the music on the timeline.
+  (int, int)? audioRange() {
+    final a = audio;
+    if (a == null || audioMedia() == null) return null;
     final start = a['timeline_start_ms'] as int;
-    final available = ((m['duration_ms'] as int?) ?? 0) - (a['source_start_ms'] as int);
-    final length = (a['length_ms'] as int?) ?? available;
-    return (start, start + (length < available ? length : available).clamp(0, 1 << 40));
+    return (start, start + audioParts().fold<int>(0, (n, p) => n + p.$2 - p.$1));
+  }
+
+  /// Which music part plays at timeline time [t], and where in the file: `(part, source ms)`.
+  (int, int)? audioSourceAt(int t) {
+    final r = audioRange();
+    if (r == null || t < r.$1 || t >= r.$2) return null;
+    var at = r.$1;
+    final parts = audioParts();
+    for (var i = 0; i < parts.length; i++) {
+      final len = parts[i].$2 - parts[i].$1;
+      if (t < at + len) return (i, parts[i].$1 + t - at);
+      at += len;
+    }
+    return null;
+  }
+
+  /// Timeline time where music part [i] starts.
+  int audioPartStart(int i) {
+    final r = audioRange();
+    if (r == null) return 0;
+    final parts = audioParts();
+    var at = r.$1;
+    for (var k = 0; k < i && k < parts.length; k++) {
+      at += parts[k].$2 - parts[k].$1;
+    }
+    return at;
   }
 
   Json? overlayById(int? id) {

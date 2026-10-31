@@ -49,6 +49,8 @@ pub fn korean_system_fonts() -> Vec<(String, PathBuf)> {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             dirs.push(PathBuf::from(local).join("Microsoft\\Windows\\Fonts"));
         }
+    } else if cfg!(target_os = "android") {
+        dirs.extend(["/system/fonts", "/product/fonts", "/system/product/fonts"].map(PathBuf::from));
     } else if cfg!(target_os = "macos") {
         dirs.extend(["/Library/Fonts", "/System/Library/Fonts"].map(PathBuf::from));
         if let Some(home) = std::env::var_os("HOME") {
@@ -63,6 +65,13 @@ pub fn korean_system_fonts() -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
     for d in dirs {
         collect_font_files(&d, &mut files, 0);
+    }
+    if cfg!(target_os = "android") {
+        // Hundreds of system fonts, a few huge: only open the ones named for Korean/CJK.
+        files.retain(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            ["korean", "cjk", "kr", "hangul", "nanum", "gothic", "myeongjo"].iter().any(|k| name.contains(k))
+        });
     }
     let mut out: Vec<(String, PathBuf)> = files.into_iter().filter_map(|p| Some((korean_font_name(&p)?, p))).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -82,8 +91,9 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     }
 }
 
-/// The display name of a font that has Hangul glyphs (Korean name preferred).
-fn korean_font_name(path: &Path) -> Option<String> {
+/// The display name of a font file with Hangul in it (Korean name preferred),
+/// or `None` for a file that isn't such a font.
+pub fn korean_font_name(path: &Path) -> Option<String> {
     let data = std::fs::read(path).ok()?;
     let face = ttf_parser::Face::parse(&data, 0).ok()?;
     face.glyph_index('가')?;

@@ -80,13 +80,23 @@ impl Playback {
             let ch = data.channels as usize;
             let rate = data.sample_rate as u64;
             let to_frames = |ms: u64| (ms * rate / 1000) as usize * ch;
-            let (silence, skip) = if from_ms < start { (to_frames(start - from_ms), 0) } else { (0, from_ms - start) };
-            let pos = to_frames(track.source_start_ms + skip).min(data.samples.len());
-            let stop = to_frames(track.source_start_ms + (end - start)).min(data.samples.len());
-            if from_ms < end && pos < stop {
+            let (mut silence, mut skip) = if from_ms < start { (to_frames(start - from_ms), 0) } else { (0, from_ms - start) };
+            if from_ms < end {
+                // The kept parts of the song back to back (cut-out parts are skipped).
                 let player = Player::connect_new(sink.mixer());
                 player.set_volume(track.volume);
-                player.append(Slice { data: data.clone(), pos, end: stop, silence });
+                for part in project.audio_parts() {
+                    if skip >= part.len() {
+                        skip -= part.len();
+                        continue;
+                    }
+                    let pos = to_frames(part.start_ms + skip).min(data.samples.len());
+                    let stop = to_frames(part.end_ms).min(data.samples.len());
+                    if pos < stop {
+                        player.append(Slice { data: data.clone(), pos, end: stop, silence });
+                    }
+                    (silence, skip) = (0, 0);
+                }
                 self.player = Some(player);
             }
         }

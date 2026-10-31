@@ -32,6 +32,7 @@ class EditorController extends ChangeNotifier {
   Ticker? _ticker;
   int _playFrom = 0;
   bool _musicOn = false;
+  int _musicPart = -1;
 
   Sel sel = Sel.none;
   int? scene;
@@ -211,20 +212,24 @@ class EditorController extends ChangeNotifier {
     }
   }
 
-  /// Starts or stops the music as the playhead enters or leaves its range.
+  /// Starts or stops the music as the playhead enters or leaves it, and jumps
+  /// over parts that were cut out.
   void _syncMusic(int t) {
-    final range = project.audioRange();
     final a = project.audio;
-    if (range == null || a == null) return;
-    final inside = t >= range.$1 && t < range.$2;
-    if (inside && !_musicOn) {
+    final at = project.audioSourceAt(t);
+    if (a == null) return;
+    if (at != null && (!_musicOn || at.$1 != _musicPart)) {
       _musicOn = true;
-      Native.playerPlay(t - range.$1 + (a['source_start_ms'] as int), (a['volume'] as num).toDouble());
-    } else if (!inside && _musicOn) {
+      _musicPart = at.$1;
+      Native.playerPlay(at.$2, (a['volume'] as num).toDouble());
+    } else if (at == null && _musicOn) {
       _musicOn = false;
       Native.playerPause();
     }
   }
+
+  /// Selected music part (tap on the music track), for cutting.
+  int audioPart = 0;
 
   Future<void> _afterAudioChange() async {
     final m = project.audioMedia();

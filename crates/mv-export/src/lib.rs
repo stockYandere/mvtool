@@ -111,8 +111,16 @@ fn ffmpeg_args(project: &Project, width: u32, height: u32, fps: u32, encoder: &E
     let audio = project.audio_track().filter(|_| project.audio_range().is_some());
     if let Some((track, media)) = audio {
         let (start, end) = project.audio_range().unwrap();
-        a.extend(["-ss".into(), secs(track.source_start_ms), "-i".into(), media.path.clone()]);
-        let mut filters = vec![format!("atrim=0:{}", secs(end - start))];
+        let parts = project.audio_parts();
+        // A song with parts cut out: each kept part trimmed, then joined.
+        let cut = parts.len() > 1;
+        let mut filters = if cut {
+            a.extend(["-i".into(), media.path.clone()]);
+            vec![]
+        } else {
+            a.extend(["-ss".into(), secs(track.source_start_ms), "-i".into(), media.path.clone()]);
+            vec![format!("atrim=0:{}", secs(end - start))]
+        };
         if track.fade_in_ms > 0 {
             filters.push(format!("afade=t=in:st=0:d={}", secs(track.fade_in_ms)));
         }
@@ -125,7 +133,18 @@ fn ffmpeg_args(project: &Project, width: u32, height: u32, fps: u32, encoder: &E
             filters.push(format!("afade=t=out:st={}:d={}", secs(total.min(end) - fade.min(total.min(end))), secs(fade)));
         }
         filters.push("apad".into());
-        a.extend(["-map".into(), "0:v".into(), "-map".into(), "1:a".into(), "-af".into(), filters.join(",")]);
+        if cut {
+            let pieces: String = parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("[1:a]atrim={}:{},asetpts=PTS-STARTPTS[p{i}];", secs(p.start_ms), secs(p.end_ms)))
+                .collect();
+            let inputs: String = (0..parts.len()).map(|i| format!("[p{i}]")).collect();
+            let graph = format!("{pieces}{inputs}concat=n={}:v=0:a=1,{}[aout]", parts.len(), filters.join(","));
+            a.extend(["-map".into(), "0:v".into(), "-filter_complex".into(), graph, "-map".into(), "[aout]".into()]);
+        } else {
+            a.extend(["-map".into(), "0:v".into(), "-map".into(), "1:a".into(), "-af".into(), filters.join(",")]);
+        }
         a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
     }
     a.extend(["-c:v".into(), encoder.name.into()]);
@@ -288,6 +307,23 @@ mod tests {
         let sizes = size_choices(&p);
         assert_eq!(sizes[0], ("720p".to_string(), 720, 1280));
         assert!(sizes.iter().all(|(_, w, h)| w % 2 == 0 && h % 2 == 0 && *h <= 4096));
+    }
+
+    #[test]
+    fn audio_args_join_cut_parts() {
+        let mut p = Project::new(1280, 720);
+        let id = p.add_media("a", "/a.png", MediaKind::Image, None);
+        p.insert_images(0, &[id], mv_core::Template::Single);
+        p.set_scene_duration(0, 6000);
+        let song = p.add_media("s", "/song.mp3", MediaKind::Audio, Some(10_000));
+        p.set_audio(song);
+        p.split_audio(2000);
+        p.split_audio(4000);
+        p.remove_audio_part(1);
+        let args = ffmpeg_args(&p, 1280, 720, 30, &Encoder { name: "libx264", args: vec![] }, Path::new("o.mp4")).join(" ");
+        assert!(args.contains("-i /song.mp3"), "{args}");
+        assert!(args.contains("[1:a]atrim=0.000:2.000,asetpts=PTS-STARTPTS[p0];[1:a]atrim=4.000:10.000,asetpts=PTS-STARTPTS[p1];[p0][p1]concat=n=2:v=0:a=1,volume="), "{args}");
+        assert!(args.contains("-map [aout]"), "{args}");
     }
 
     #[test]

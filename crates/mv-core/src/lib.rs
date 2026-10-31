@@ -1,6 +1,7 @@
 //! Project model and editing logic for MV Tool. No UI, GPU or media dependencies,
 //! so everything here is fast to test.
 
+mod cut;
 mod history;
 pub mod io;
 mod model;

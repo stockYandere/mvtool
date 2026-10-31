@@ -12,7 +12,7 @@ use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapPaint, Rect, Spread
 
 pub use images::{FallbackDecoder, ImageCache, ImageSource, load_image, set_fallback_decoder, shrink, to_pixmap};
 pub use look::{ColorMatrix, apply_look};
-pub use text::{TextFx, TextRenderer, korean_system_fonts, load_font};
+pub use text::{TextFx, TextRenderer, korean_font_name, korean_system_fonts, load_font};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {

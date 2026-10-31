@@ -7,6 +7,8 @@ import '../model.dart';
 import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
+import 'font_sheet.dart';
+import 'photo_order.dart';
 import '../pickers/gallery_page.dart';
 import '../pickers/music_page.dart';
 import 'lyrics_page.dart';
@@ -497,12 +499,41 @@ class Tools {
     final dur = ((m['duration_ms'] as int?) ?? 0) / 1000;
     await c.checkpoint();
     if (!context.mounted) return;
-    await showSliderSheet(context, '노래의 어디부터 쓸까요?', (a['source_start_ms'] as int) / 1000, 0, dur > 1 ? dur - 1 : 1, (v) => formatTime((v * 1000).round()), (
-      v,
-    ) async {
-      final t = copyJson(c.project.audio!)..['source_start_ms'] = (v * 1000).round();
+    final first = c.project.audioParts().firstOrNull;
+    if (first == null) return;
+    // After cuts, this moves the start of the first kept part.
+    final cut = ((a['parts'] as List?) ?? const []).isNotEmpty;
+    final max = cut ? (first.$2 - 100) / 1000 : (dur > 1 ? dur - 1 : 1.0);
+    await showSliderSheet(context, '노래의 어디부터 쓸까요?', first.$1 / 1000, 0, max, (v) => formatTime((v * 1000).round()), (v) async {
+      final t = copyJson(c.project.audio!);
+      if (cut) {
+        ((t['parts'] as List).first as Json)['start_ms'] = (v * 1000).round();
+      } else {
+        t['source_start_ms'] = (v * 1000).round();
+      }
       await _run('set_audio_track', {'track': t, 'history': false});
     });
+  }
+
+  /// Splits the music at the playhead; the part after the cut gets selected.
+  Future<void> musicSplit() async {
+    final r = await _run('audio_split', {'t': c.playhead.value});
+    if (r != true) {
+      if (context.mounted) toast(context, '재생선을 음악 안쪽(자른 곳에서 조금 떨어진 곳)으로 옮긴 뒤 나누세요');
+      return;
+    }
+    c.audioPart = c.project.audioSourceAt(c.playhead.value)?.$1 ?? 0;
+    c.select(Sel.audio);
+    if (context.mounted) toast(context, '음악을 나눴습니다. 필요 없는 부분을 눌러 [구간 삭제]하세요');
+  }
+
+  /// Removes the selected music part; the rest closes up, photos and lyrics stay put.
+  Future<void> musicRemovePart() async {
+    final r = await _run('audio_remove_part', {'index': c.audioPart});
+    if (r == true) {
+      c.audioPart = 0;
+      if (context.mounted) toast(context, '그 부분을 잘라내고 나머지 음악을 이어 붙였습니다');
+    }
   }
 
   Future<void> detectBeat() async {
@@ -635,6 +666,7 @@ class Tools {
       case Sel.range:
         return [
           ToolItem(Icons.dashboard_outlined, '배치', rangeTemplate),
+          ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
           ToolItem(Icons.timer_outlined, '길이', rangeDuration),
           ToolItem(Icons.open_with, '움직임', rangeMotion),
           ToolItem(Icons.compare_arrows, '전환', rangeTransition),
@@ -644,18 +676,21 @@ class Tools {
         ];
       case Sel.audio:
         return [
+          ToolItem(Icons.content_cut, '분할', musicSplit),
+          ToolItem(Icons.remove_circle_outline, '구간 삭제', musicRemovePart, enabled: c.project.audioParts().length > 1),
           ToolItem(Icons.volume_up_outlined, '볼륨', musicVolume),
           ToolItem(Icons.trending_down, '페이드', musicFades),
           ToolItem(Icons.start, '시작 지점', musicStart),
           ToolItem(Icons.graphic_eq, '박자 찾기', detectBeat),
           ToolItem(Icons.library_music_outlined, '교체', addMusic),
-          ToolItem(Icons.delete_outline, '삭제', removeMusic),
+          ToolItem(Icons.music_off_outlined, '음악 빼기', removeMusic),
         ];
       case Sel.overlay:
         final isText = c.selectedOverlay?['text'] != null;
         return [
           if (isText) ToolItem(Icons.edit_outlined, '수정', editOverlayText),
           if (isText) ToolItem(Icons.palette_outlined, '색', overlayColor),
+          if (isText) ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
           ToolItem(Icons.animation, '등장', overlayAnim),
           ToolItem(Icons.music_note_outlined, '박자 통통', overlayBounce),
           if (!isText) ToolItem(Icons.flip, '좌우 반전', overlayFlip),
@@ -680,12 +715,14 @@ class Tools {
           ToolItem(Icons.lyrics_outlined, '가사', openLyrics),
           ToolItem(Icons.auto_fix_high, '자동 맞춤', autoSync, enabled: c.project.scenes.isNotEmpty),
           ToolItem(Icons.dashboard_outlined, '배치', regroupAll, enabled: c.project.scenes.isNotEmpty),
+          ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
           ToolItem(Icons.text_fields, '텍스트', addText),
           ToolItem(Icons.emoji_emotions_outlined, '스티커', addSticker),
           ToolItem(Icons.auto_awesome_outlined, '필터', lookAll),
           ToolItem(Icons.compare_arrows, '전환', transitionsAll, enabled: c.project.scenes.length > 1),
           ToolItem(Icons.aspect_ratio, '화면', frameSettings),
           ToolItem(Icons.subtitles_outlined, '자막 모양', subtitleStyle),
+          ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
         ];
     }
   }
@@ -1309,6 +1346,16 @@ class _SubtitleSheetState extends State<SubtitleSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const _SheetTitle('자막 모양'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.font_download_outlined),
+              title: const Text('글씨체'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await showFontSheet(context, widget.c);
+                if (mounted) setState(() => st['font'] = widget.c.project.subtitle['font']);
+              },
+            ),
             SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('가사 자막 보이기'), value: st['enabled'] as bool, onChanged: (v) => _set('enabled', v)),
             SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('굵게'), value: st['bold'] as bool, onChanged: (v) => _set('bold', v)),
             SwitchListTile(

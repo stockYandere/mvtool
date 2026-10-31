@@ -44,7 +44,7 @@ const _laneH = 26.0;
 const _gap = 6.0;
 const _handle = 16.0;
 
-enum _Mode { none, scrub, sceneEnd, overlayStart, overlayEnd, overlayMove, lyricStart, lyricEnd, audioMove }
+enum _Mode { none, scrub, sceneEnd, overlayStart, overlayEnd, overlayMove, lyricStart, lyricEnd, audioMove, audioTrimStart, audioTrimEnd }
 
 class Timeline extends StatefulWidget {
   const Timeline({super.key, required this.c, required this.onAddPhotos});
@@ -184,7 +184,14 @@ class _TimelineState extends State<Timeline> {
     } else if (y >= _audioTop && y < _audioTop + _audioH) {
       final r = project.audioRange();
       if (r != null && t >= r.$1 && t <= r.$2) {
-        c.sel == Sel.audio ? c.deselect() : c.select(Sel.audio);
+        // A tap picks the music part under the finger (for cutting).
+        final part = project.audioSourceAt(math.min(t, r.$2 - 1))?.$1 ?? 0;
+        if (c.sel == Sel.audio && c.audioPart == part) {
+          c.deselect();
+        } else {
+          c.audioPart = part;
+          c.select(Sel.audio);
+        }
         return;
       }
     } else if (y >= _lyricsTop && y < _lyricsTop + _laneH) {
@@ -249,7 +256,11 @@ class _TimelineState extends State<Timeline> {
       _editIndex = c.lyric!;
     } else if (c.sel == Sel.audio && y >= _audioTop && y < _audioTop + _audioH) {
       final r = project.audioRange();
-      if (r != null && _ms(p.dx) >= r.$1 && _ms(p.dx) <= r.$2) {
+      if (r != null && _near(p.dx, r.$1)) {
+        _mode = _Mode.audioTrimStart;
+      } else if (r != null && _near(p.dx, r.$2)) {
+        _mode = _Mode.audioTrimEnd;
+      } else if (r != null && _ms(p.dx) >= r.$1 && _ms(p.dx) <= r.$2) {
         _mode = _Mode.audioMove;
         _editing = copyJson(project.audio!);
         _grabMs = _ms(p.dx) - r.$1;
@@ -309,6 +320,8 @@ class _TimelineState extends State<Timeline> {
       case _Mode.audioMove:
         e!['timeline_start_ms'] = math.max(0, _snap(_ms(x) - _grabMs));
         _throttle.send('set_audio_track', {'track': e});
+      case _Mode.audioTrimStart || _Mode.audioTrimEnd:
+        _throttle.send('audio_trim', {'start': _mode == _Mode.audioTrimStart, 't': math.max(0, _snap(_ms(x)))});
       case _Mode.none:
         break;
     }
@@ -531,11 +544,11 @@ class _TimelinePainter extends CustomPainter {
       canvas.drawRect(r, Paint()..color = audioColor);
       final peaks = c.peaks;
       if (peaks.isNotEmpty) {
-        final source = a['source_start_ms'] as int;
         final wave = Paint()..color = Colors.white.withValues(alpha: 0.55);
         final barMs = math.max(c.peakMs, (3 / pxPerMs).round());
         for (var x = math.max(r.left, 0.0); x < math.min(r.right, w); x += 3) {
-          final t = s._ms(x) - range.$1 + source;
+          final t = p.audioSourceAt(s._ms(x))?.$2;
+          if (t == null) continue;
           var peak = 0;
           for (var b = t ~/ c.peakMs; b <= (t + barMs) ~/ c.peakMs && b < peaks.length; b++) {
             if (b >= 0) peak = math.max(peak, peaks[b]);
@@ -544,16 +557,29 @@ class _TimelinePainter extends CustomPainter {
           canvas.drawRect(Rect.fromLTWH(x, r.center.dy - h / 2, 2, math.max(1, h)), wave);
         }
       }
+      // Cuts between kept parts.
+      final parts = p.audioParts();
+      for (var i = 1; i < parts.length; i++) {
+        final x = s._x(p.audioPartStart(i));
+        canvas.drawRect(Rect.fromLTWH(x - 1.5, r.top, 3, r.height), Paint()..color = bg);
+      }
       _label(canvas, '♪ ${p.audioMedia()?['name'] ?? ''}', Offset(math.max(r.left, 0) + 6, r.top + 2), size: 10, maxWidth: math.max(10, r.width - 12));
       canvas.restore();
       if (c.sel == Sel.audio) {
-        canvas.drawRRect(
-          rr,
-          Paint()
-            ..color = Colors.white
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.5,
-        );
+        // The whole music with trim handles; the chosen part outlined inside it.
+        _handles(canvas, r);
+        final parts = p.audioParts();
+        if (parts.length > 1 && c.audioPart < parts.length) {
+          final from = p.audioPartStart(c.audioPart);
+          final part = Rect.fromLTRB(s._x(from), audioTop + 3, s._x(from + parts[c.audioPart].$2 - parts[c.audioPart].$1), audioTop + _audioH - 3);
+          canvas.drawRect(
+            part,
+            Paint()
+              ..color = const Color(0xFFFFD54F)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2,
+          );
+        }
       }
     } else {
       _label(canvas, '♪ 음악 없음', Offset(w / 2 + 8, audioTop + 12), size: 11, color: Colors.white30);
