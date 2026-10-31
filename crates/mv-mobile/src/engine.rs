@@ -197,6 +197,7 @@ impl Engine {
                 st.history.push(before);
                 Ok(json!({}))
             }
+            "srt_text" => Ok(json!({ "result": srt::write_srt(&self.project().lyrics) })),
             "audio_info" => {
                 let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
                 let peaks: Vec<u8> = song.data.peaks(50).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
@@ -762,6 +763,18 @@ mod tests {
         assert!(e.project().photo_tray.clone().unwrap().is_empty());
         run(&e, json!({ "op": "undo" }));
         assert_eq!(e.project().photo_tray.clone().unwrap(), vec![ids[3], ids[4]]);
+    }
+
+    #[test]
+    fn lyrics_round_trip_as_srt() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        let lyrics =
+            json!([{ "start_ms": 1500, "end_ms": 4000, "text": "첫 줄" }, { "start_ms": 6000, "end_ms": 9250, "text": "둘째 줄" }]);
+        run(&e, json!({ "op": "set_lyrics", "lyrics": lyrics }));
+        let text = run(&e, json!({ "op": "srt_text" }))["result"].as_str().unwrap().to_string();
+        assert!(text.starts_with("1\n00:00:01,500 --> 00:00:04,000\n첫 줄\n"), "{text}");
+        assert_eq!(srt::parse_srt(&text).unwrap(), e.project().lyrics, "a gap between lines survives");
     }
 
     #[test]

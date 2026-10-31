@@ -1,14 +1,17 @@
 package io.github.stockyandere.mvtool
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -64,6 +67,9 @@ class MainActivity : FlutterActivity() {
             "albums" -> background(result) { library.albums() }
             "photos" -> background(result) { library.photos(call.argument<String>("album") ?: "") }
             "music" -> background(result) { library.music() }
+            "saveSubtitle" -> background(result) {
+                saveSubtitle(call.argument<String>("name")!!, call.argument<String>("text")!!)
+            }
             "pickFolder" -> {
                 // A folder to list subtitles from; access is kept across restarts.
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -256,6 +262,27 @@ class MainActivity : FlutterActivity() {
             main.post { channel.invokeMethod("importProgress", mapOf("done" to done, "total" to uris.size)) }
         }
         main.post { result.success(out) }
+    }
+
+    /** Saves an .srt into Download/srt (no permission needed); returns where it went. */
+    private fun saveSubtitle(name: String, text: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "application/x-subrip")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/srt")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("파일을 만들 수 없습니다")
+        contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        contentResolver.update(uri, values, null, null)
+        // The provider may have renamed it ("이름 (1).srt") if the name was taken.
+        val saved = contentResolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: name
+        return "Download/srt/$saved"
     }
 
     private fun mediaPermissions(kind: String): Array<String> = when {

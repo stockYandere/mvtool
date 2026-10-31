@@ -194,6 +194,16 @@ class Native {
     return (m['name'] as String? ?? '', [for (final f in (m['files'] as List? ?? const []).cast<Map>()) SubtitleFile(f)]);
   }
 
+  /// Saves subtitle text as Download/srt/[name]; returns where it went.
+  static Future<String> saveSubtitle(String name, String text) async {
+    if (!android) {
+      final dir = Directory('${await filesDir()}/srt')..createSync(recursive: true);
+      await File('${dir.path}/$name').writeAsString(text);
+      return '${dir.path}/$name';
+    }
+    return await _channel.invokeMethod<String>('saveSubtitle', {'name': name, 'text': text}) ?? name;
+  }
+
   // ---- app settings (settings.json in the app's files) ----
 
   static Future<File> _settingsFile() async => File('${await filesDir()}/settings.json');

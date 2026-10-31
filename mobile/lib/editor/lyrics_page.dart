@@ -6,8 +6,10 @@ import '../drag_select.dart';
 import '../engine.dart';
 import '../model.dart';
 import '../pickers/subtitle_page.dart';
+import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
+import 'srt_maker.dart';
 import 'tools.dart' show SubtitleSheet;
 
 class LyricsPage extends StatefulWidget {
@@ -81,12 +83,27 @@ class _LyricsPageState extends State<LyricsPage> {
     }
   }
 
-  Future<void> _tapSync() async {
+  Future<void> _makeSrt() async {
     if (c.project.audio == null) {
       toast(context, '먼저 음악을 넣어 주세요');
       return;
     }
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => TapSyncPage(c: c)));
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SrtMakerPage(c: c)));
+  }
+
+  /// Writes the lyrics as an .srt into Download/srt, named after the song.
+  Future<void> _saveSrt() async {
+    final song = (c.project.audioMedia()?['name'] as String?)?.replaceFirst(RegExp(r'\.[^.]*$'), '');
+    final name = await askText(context, 'SRT 파일 이름', song ?? c.name);
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      final text = (await c.engine.call('srt_text'))['result'] as String;
+      final file = name.trim().toLowerCase().endsWith('.srt') ? name.trim() : '${name.trim()}.srt';
+      final where = await Native.saveSubtitle(file, text);
+      if (mounted) toast(context, '저장했습니다: $where');
+    } catch (e) {
+      if (mounted) toast(context, 'SRT를 저장하지 못했습니다: $e');
+    }
   }
 
   Future<void> _sync() async {
@@ -128,6 +145,7 @@ class _LyricsPageState extends State<LyricsPage> {
           : AppBar(
               title: const Text('가사'),
               actions: [
+                if (lyrics.isNotEmpty) TextButton.icon(onPressed: _saveSrt, icon: const Icon(Icons.save_alt, size: 18), label: const Text('SRT로 저장')),
                 IconButton(
                   tooltip: '자막 모양',
                   icon: const Icon(Icons.text_fields),
@@ -154,7 +172,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: OutlinedButton.icon(onPressed: _tapSync, icon: const Icon(Icons.touch_app_outlined), label: const Text('탭으로 맞추기')),
+                  child: OutlinedButton.icon(onPressed: _makeSrt, icon: const Icon(Icons.content_cut), label: const Text('SRT 만들기')),
                 ),
               ],
             ),
@@ -163,7 +181,7 @@ class _LyricsPageState extends State<LyricsPage> {
             child: lyrics.isEmpty
                 ? const Center(
                     child: Text(
-                      'SRT 자막 파일을 불러오거나\n가사를 붙여 넣고 노래에 맞춰 탭하세요',
+                      'SRT 파일을 불러오거나\n[SRT 만들기]로 노래를 들으며 가사 시간을 맞추세요',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white54, height: 1.6),
                     ),
@@ -231,138 +249,6 @@ class _LyricsPageState extends State<LyricsPage> {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// Paste the words, play the song and tap when each line starts.
-class TapSyncPage extends StatefulWidget {
-  const TapSyncPage({super.key, required this.c});
-  final EditorController c;
-
-  @override
-  State<TapSyncPage> createState() => _TapSyncPageState();
-}
-
-class _TapSyncPageState extends State<TapSyncPage> with TickerProviderStateMixin {
-  EditorController get c => widget.c;
-  late final _text = TextEditingController(text: c.project.lyrics.map((l) => l['text']).join('\n'));
-  List<String> _lines = [];
-  final _taps = <int>[];
-  bool _running = false;
-
-  @override
-  void dispose() {
-    c.pause();
-    _text.dispose();
-    super.dispose();
-  }
-
-  void _start() {
-    _lines = _text.text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
-    if (_lines.isEmpty) return;
-    _taps.clear();
-    c.pause();
-    c.seek(c.project.audioRange()?.$1 ?? 0);
-    c.play(this);
-    setState(() => _running = true);
-  }
-
-  Future<void> _tap() async {
-    _taps.add(c.playhead.value);
-    if (_taps.length >= _lines.length) {
-      await _finish();
-    } else {
-      setState(() {});
-    }
-  }
-
-  Future<void> _finish() async {
-    c.pause();
-    if (_taps.isEmpty) {
-      setState(() => _running = false);
-      return;
-    }
-    await c.tryRun('lyrics_from_taps', {'lines': _lines.take(_taps.length).toList(), 'taps': _taps});
-    if (mounted) Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_running) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('듣고 탭해서 맞추기')),
-        body: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              const Text('가사를 한 줄씩 붙여 넣으세요. [시작]을 누르면 노래가 나오고, 각 줄이 시작될 때마다 큰 버튼을 누르면 됩니다.', style: TextStyle(color: Colors.white70, height: 1.5)),
-              const SizedBox(height: 12),
-              Expanded(
-                child: TextField(
-                  controller: _text,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  decoration: const InputDecoration(border: OutlineInputBorder(), hintText: '첫 번째 줄\n두 번째 줄\n…'),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SafeArea(
-                top: false,
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: FilledButton(onPressed: _start, child: const Text('시작')),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    final i = _taps.length;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('${i + 1} / ${_lines.length}'),
-        actions: [TextButton(onPressed: _finish, child: const Text('여기까지 저장'))],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            ValueListenableBuilder<int>(
-              valueListenable: c.playhead,
-              builder: (context, t, _) => Text(formatTime(t, tenths: true), style: const TextStyle(fontSize: 18)),
-            ),
-            const SizedBox(height: 24),
-            if (i > 0) Text(_lines[i - 1], style: const TextStyle(color: Colors.white38)),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Text(
-                i < _lines.length ? _lines[i] : '',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (i + 1 < _lines.length) Text(_lines[i + 1], style: const TextStyle(color: Colors.white54)),
-            const Spacer(),
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: SizedBox(
-                width: double.infinity,
-                height: 160,
-                child: FilledButton(
-                  onPressed: _tap,
-                  style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
-                  child: const Text('이 줄 시작!', style: TextStyle(fontSize: 22)),
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

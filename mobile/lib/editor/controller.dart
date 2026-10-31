@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
@@ -54,7 +55,9 @@ class EditorController extends ChangeNotifier {
   String get name => (_meta['name'] as String?) ?? '새 프로젝트';
   Json _meta = {};
 
-  int get total => project.totalMs;
+  /// How far playback goes: the photos, or the music when it is longer (so a
+  /// project with only music still plays, e.g. to time lyrics).
+  int get total => math.max(project.totalMs, project.audioRange()?.$2 ?? 0);
 
   static Future<EditorController> open(Engine engine, Directory dir) async {
     final file = File('${dir.path}/project.mvproj');
