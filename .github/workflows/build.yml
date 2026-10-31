@@ -60,6 +60,8 @@ jobs:
         with:
           name: MVTool-windows
           path: MVTool-windows.zip
+          # Builds from every push pile up in the 0.5 GB Actions storage; releases keep their own copy.
+          retention-days: 3
       - name: Release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -100,6 +102,7 @@ jobs:
         with:
           name: MVTool-android
           path: MVTool-android.apk
+          retention-days: 3
       - name: Release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
