@@ -52,7 +52,7 @@ class Preview extends StatefulWidget {
   State<Preview> createState() => _PreviewState();
 }
 
-enum _Drag { none, overlay, cell }
+enum _Drag { none, overlay, cell, caption }
 
 class _PreviewState extends State<Preview> {
   ui.Image? _image;
@@ -88,6 +88,21 @@ class _PreviewState extends State<Preview> {
   void _changed() {
     _request();
     _fetchOverlayRect();
+    _fetchCaptionRect();
+  }
+
+  /// Box of the subtitle line while it is being moved.
+  List<double>? _captionRect;
+
+  Future<void> _fetchCaptionRect() async {
+    if (!c.captionEdit) {
+      if (_captionRect != null) setState(() => _captionRect = null);
+      return;
+    }
+    try {
+      final r = (await c.engine.call('subtitle_rect', {'t': c.playhead.value}))['result'] as List;
+      if (mounted) setState(() => _captionRect = r.map((v) => (v as num).toDouble()).toList());
+    } catch (_) {}
   }
 
   Future<void> _fetchOverlayRect() async {
@@ -135,6 +150,7 @@ class _PreviewState extends State<Preview> {
   Offset _norm(Offset p) => Offset(p.dx / _size.width, p.dy / _size.height);
 
   Future<void> _tap(Offset pos) async {
+    if (c.captionEdit) return;
     final n = _norm(pos);
     final r = (await c.engine.call('hit', {'t': c.playhead.value, 'x': n.dx, 'y': n.dy}))['result'] as Json;
     if (r['overlay'] != null) {
@@ -170,7 +186,11 @@ class _PreviewState extends State<Preview> {
   void _scaleStart(ScaleStartDetails d) {
     final n = _norm(d.localFocalPoint);
     final o = c.selectedOverlay;
-    if (o != null && _overlayVisible() && _inside(_overlayRect, n)) {
+    if (c.captionEdit) {
+      // Anywhere on the preview moves the subtitles.
+      _drag = _Drag.caption;
+      _start = copyJson(c.project.subtitle);
+    } else if (o != null && _overlayVisible() && _inside(_overlayRect, n)) {
       _drag = _Drag.overlay;
       _start = copyJson(o);
       _startRotation = (o['rotation'] as num).toDouble();
@@ -191,6 +211,16 @@ class _PreviewState extends State<Preview> {
     if (start == null || e == null) return;
     final dx = d.focalPointDelta.dx / _size.width;
     final dy = d.focalPointDelta.dy / _size.height;
+    if (_drag == _Drag.caption) {
+      // Keep the whole line inside the frame.
+      final half = math.min(0.5, (_captionRect?[2] ?? 0.1) / 2);
+      e['center_x'] = (((e['center_x'] as num?) ?? 0.5) + dx).clamp(half, 1 - half);
+      e['bottom'] = ((e['bottom'] as num) - dy).clamp(0.0, 0.9);
+      final r = _captionRect;
+      if (r != null) setState(() => _captionRect = [(e['center_x'] as double) - r[2] / 2, r[1] + dy, r[2], r[3]]);
+      _throttle.send('set_subtitle', {'style': e});
+      return;
+    }
     if (_drag == _Drag.overlay) {
       e['x'] = ((e['x'] as num) + dx).clamp(-0.2, 1.2);
       e['y'] = ((e['y'] as num) + dy).clamp(-0.2, 1.4);
@@ -260,7 +290,8 @@ class _PreviewState extends State<Preview> {
                             ),
                           ),
                   ),
-                  if (!c.playing) ..._emptyCells(size),
+                  if (!c.playing && !c.captionEdit) ..._emptyCells(size),
+                  if (c.captionEdit) ..._captionBox(size),
                   // Where a tray photo being dragged would land.
                   ValueListenableBuilder<(int, int)?>(
                     valueListenable: c.dropTarget,
@@ -295,6 +326,55 @@ class _PreviewState extends State<Preview> {
         ),
       ),
     );
+  }
+
+  /// The subtitle box being moved, and a [완료] button.
+  List<Widget> _captionBox(Size size) {
+    final r = _captionRect;
+    final hasLine = c.project.lyrics.any((l) => (l['start_ms'] as int) <= c.playhead.value && c.playhead.value < (l['end_ms'] as int));
+    return [
+      const ColoredBox(color: Color(0x33000000)),
+      if (r != null)
+        Positioned(
+          left: r[0] * size.width,
+          top: r[1] * size.height,
+          width: r[2] * size.width,
+          height: r[3] * size.height,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(border: Border.all(color: const Color(0xFFFFD54F), width: 2)),
+              child: hasLine
+                  ? null
+                  : const Center(
+                      child: Text('자막 위치', style: TextStyle(color: Colors.white70)),
+                    ),
+            ),
+          ),
+        ),
+      Positioned(
+        top: 8,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Material(
+            color: Colors.black87,
+            borderRadius: BorderRadius.circular(20),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text('끌어서 자막 위치를 옮기세요', style: TextStyle(fontSize: 12)),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        top: 44,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: FilledButton(onPressed: () => c.editCaption(false), child: const Text('위치 완료')),
+        ),
+      ),
+    ];
   }
 
   /// An empty project: start with photos or with the music, in either order.

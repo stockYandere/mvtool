@@ -6,6 +6,7 @@ mod history;
 pub mod io;
 mod model;
 mod ops;
+mod slots;
 pub mod srt;
 pub mod template;
 mod timeline;

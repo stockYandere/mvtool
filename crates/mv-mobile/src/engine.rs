@@ -197,6 +197,15 @@ impl Engine {
                 st.history.push(before);
                 Ok(json!({}))
             }
+            "subtitle_rect" => {
+                // The current lyric's box (or a sample line's) as fractions of the frame.
+                let project = self.project();
+                let t: u64 = arg(cmd, "t")?;
+                let text = project.lyrics_at(t).next().map_or("자막 위치".to_string(), |l| l.text.clone());
+                let (w, h) = (project.settings.width as f32, project.settings.height as f32);
+                let r = self.renderer.subtitle_bounds(&project, &text, w, h);
+                Ok(json!({ "result": [r.x / w, r.y / h, r.w / w, r.h / h] }))
+            }
             "srt_text" => Ok(json!({ "result": srt::write_srt(&self.project().lyrics) })),
             "system_fonts" => {
                 // Scanning reads font files: once per run is enough.
@@ -336,6 +345,34 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "clear_scenes" => {
+                let indices: Vec<usize> = arg(cmd, "indices")?;
+                self.edit(cmd, |p| {
+                    p.clear_scenes(&indices);
+                    Ok(Value::Null)
+                })
+            }
+            "move_cut" => {
+                let (cut, t): (usize, u64) = (arg(cmd, "cut")?, arg(cmd, "t")?);
+                self.edit(cmd, |p| Ok(json!(p.move_cut(cut, t))))
+            }
+            "fill_gap" => {
+                let index: usize = arg(cmd, "scene")?;
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                self.edit(cmd, |p| {
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    let r = p.fill_gap(index, &ids);
+                    Ok(json!([r.start, r.end]))
+                })
+            }
+            "fill_empty" => {
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                self.edit(cmd, |p| {
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    Ok(json!(p.fill_empty(&ids)))
+                })
+            }
+            "lyric_slots" => self.edit(cmd, |p| Ok(json!(p.lyric_slots()))),
             "tray_add" => {
                 // Photos for the tray only: no scenes are made.
                 let paths: Vec<String> = arg(cmd, "paths")?;

@@ -99,6 +99,9 @@ String formatTime(int ms, {bool tenths = false}) {
 
 String formatSeconds(int ms) => '${(ms / 1000).toStringAsFixed(1)}초';
 
+/// A slot with no photo (left by a removed photo or a lyric line not filled yet).
+bool isEmptyScene(Json scene) => ((scene['cells'] as List?) ?? const []).every((c) => (c as Json)['media'] == null);
+
 /// Typed views over the engine's project JSON.
 extension ProjectJson on Json {
   Json get settings => this['settings'] as Json;

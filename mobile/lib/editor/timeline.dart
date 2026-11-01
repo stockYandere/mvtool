@@ -44,12 +44,15 @@ const _laneH = 26.0;
 const _gap = 6.0;
 const _handle = 16.0;
 
-enum _Mode { none, scrub, sceneEnd, overlayStart, overlayEnd, overlayMove, lyricStart, lyricEnd, audioMove, audioTrimStart, audioTrimEnd }
+enum _Mode { none, scrub, sceneEnd, sceneStart, overlayStart, overlayEnd, overlayMove, lyricStart, lyricEnd, audioMove, audioTrimStart, audioTrimEnd }
 
 class Timeline extends StatefulWidget {
-  const Timeline({super.key, required this.c, required this.onAddPhotos});
+  const Timeline({super.key, required this.c, required this.onAddPhotos, required this.onFillGap});
   final EditorController c;
   final VoidCallback onAddPhotos;
+
+  /// Tapped an empty slot: fill it with photos.
+  final void Function(int scene) onFillGap;
 
   @override
   State<Timeline> createState() => _TimelineState();
@@ -119,13 +122,23 @@ class _TimelineState extends State<Timeline> {
   void initState() {
     super.initState();
     c.timelineCutAt = _cutAt;
+    c.fitTimeline = _fit;
   }
 
   @override
   void dispose() {
     _edgeScroll?.cancel();
     if (c.timelineCutAt == _cutAt) c.timelineCutAt = null;
+    if (c.fitTimeline == _fit) c.fitTimeline = null;
     super.dispose();
+  }
+
+  /// Zooms so the whole video fits the width, playhead at the start.
+  void _fit() {
+    final total = c.total;
+    if (total <= 0 || _width <= 0) return;
+    setState(() => _pxPerMs = ((_width / 2 - 24) / total).clamp(0.004, 0.6));
+    c.seek(0);
   }
 
   /// The cut nearest a screen position over the timeline (where a dropped photo goes).
@@ -178,7 +191,11 @@ class _TimelineState extends State<Timeline> {
     if (y >= _scenesTop && y < _scenesTop + _sceneH) {
       final i = project.sceneAt(t);
       if (i != null && t >= 0 && t <= project.totalMs) {
-        c.sel == Sel.scene && c.scene == i ? c.deselect() : c.select(Sel.scene, scene: i);
+        if (isEmptyScene(project.scenes[i])) {
+          widget.onFillGap(i);
+        } else {
+          c.sel == Sel.scene && c.scene == i ? c.deselect() : c.select(Sel.scene, scene: i);
+        }
         return;
       }
     } else if (y >= _audioTop && y < _audioTop + _audioH) {
@@ -224,10 +241,14 @@ class _TimelineState extends State<Timeline> {
     if (d.pointerCount > 1) return;
     final project = c.project;
     if (c.sel == Sel.scene && c.scene != null && y >= _scenesTop && y < _scenesTop + _sceneH) {
+      // Each handle moves one cut: the scene beside it gives or takes the time.
+      final start = project.sceneStart(c.scene!);
       final end = project.sceneStart(c.scene! + 1);
       if (_near(p.dx, end)) {
         _mode = _Mode.sceneEnd;
-        _editing = copyJson(project.scenes[c.scene!]);
+        _editIndex = c.scene! + 1;
+      } else if (c.scene! > 0 && _near(p.dx, start)) {
+        _mode = _Mode.sceneStart;
         _editIndex = c.scene!;
       }
     } else if (c.sel == Sel.overlay && y >= _overlaysTop) {
@@ -275,7 +296,11 @@ class _TimelineState extends State<Timeline> {
 
   /// Snaps a time to the playhead and scene cuts when close (8 px).
   int _snap(int ms) {
-    final targets = [c.playhead.value, for (var i = 0; i <= c.project.scenes.length; i++) c.project.sceneStart(i)];
+    final targets = [
+      c.playhead.value,
+      for (var i = 0; i <= c.project.scenes.length; i++) c.project.sceneStart(i),
+      for (final l in c.project.lyrics) ...[l['start_ms'] as int, l['end_ms'] as int],
+    ];
     for (final t in targets) {
       if ((t - ms).abs() * _pxPerMs < 8) return t;
     }
@@ -292,10 +317,8 @@ class _TimelineState extends State<Timeline> {
     switch (_mode) {
       case _Mode.scrub:
         c.seek((c.playhead.value - d.focalPointDelta.dx / _pxPerMs).round());
-      case _Mode.sceneEnd:
-        final start = c.project.sceneStart(_editIndex);
-        e!['duration_ms'] = math.max(100, _snap(_ms(x)) - start);
-        _throttle.send('set_scene', {'index': _editIndex, 'scene': e});
+      case _Mode.sceneEnd || _Mode.sceneStart:
+        _throttle.send('move_cut', {'cut': _editIndex, 't': math.max(0, _snap(_ms(x)))});
       case _Mode.overlayEnd:
         e!['end_ms'] = math.max((e['start_ms'] as int) + 100, _snap(_ms(x)));
         _throttle.send('set_overlay', {'overlay': e});
@@ -458,7 +481,19 @@ class _TimelinePainter extends CustomPainter {
       final rr = RRect.fromRectAndRadius(r, const Radius.circular(6));
       canvas.save();
       canvas.clipRRect(rr);
-      canvas.drawRect(r, Paint()..color = sceneColor);
+      final empty = isEmptyScene(scene);
+      canvas.drawRect(r, Paint()..color = empty ? bg : sceneColor);
+      if (empty) {
+        // An empty slot: outlined, with a "+" to fill it.
+        canvas.drawRRect(
+          rr.deflate(1),
+          Paint()
+            ..color = Colors.white24
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+        if (r.width > 24) _label(canvas, '+', Offset(r.center.dx - 6, r.top + 8), size: 20, color: Colors.white54);
+      }
       final cells = (scene['cells'] as List).cast<Json>();
       final pics = [for (final cell in cells) p.mediaById(cell['media'] as int?)?['path'] as String?].whereType<String>().toList();
       if (pics.isNotEmpty) {
@@ -482,7 +517,7 @@ class _TimelinePainter extends CustomPainter {
         final inset = c.sel == Sel.scene && c.scene == i ? _handle + 4 : 4.0;
         _label(
           canvas,
-          '${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}',
+          empty ? '빈 곳 · ${formatSeconds(d)}' : '${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}',
           Offset(r.left + inset, r.bottom - 15),
           size: 10,
           maxWidth: math.max(4, r.width - inset * 2),

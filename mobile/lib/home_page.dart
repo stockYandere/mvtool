@@ -52,6 +52,19 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _load();
+    _resume();
+  }
+
+  /// Once per app start, carries on with the last project (like MV Pocket);
+  /// back from the editor shows this list.
+  static bool _resumed = false;
+
+  Future<void> _resume() async {
+    if (_resumed) return;
+    _resumed = true;
+    final last = (await Native.settings())['last_project'] as String?;
+    if (last == null || !File('$last/project.mvproj').existsSync() || !mounted) return;
+    await _open(Directory(last));
   }
 
   Future<void> _load() async {
@@ -75,6 +88,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _open(Directory dir) async {
+    await Native.saveSetting('last_project', dir.path);
     final c = await EditorController.open(widget.engine, dir);
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorPage(controller: c)));
@@ -150,6 +164,7 @@ class _HomePageState extends State<HomePage> {
     await widget.engine.call('new', {'width': aspect.$2, 'height': aspect.$3});
     final c = await EditorController.open(widget.engine, dir);
     await c.save();
+    await Native.saveSetting('last_project', dir.path);
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorPage(controller: c)));
     c.dispose();

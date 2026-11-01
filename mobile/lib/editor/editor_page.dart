@@ -95,7 +95,19 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
                 _PlayBar(c: c, vsync: this),
                 Expanded(
                   flex: 8,
-                  child: Timeline(c: c, onAddPhotos: tools.addPhotos),
+                  child: Timeline(c: c, onAddPhotos: tools.addPhotos, onFillGap: tools.fillGap),
+                ),
+                // What can be done right now, in one line (like MV Pocket).
+                Container(
+                  width: double.infinity,
+                  color: panel,
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                  child: Text(
+                    c.hint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Colors.white60),
+                  ),
                 ),
                 ToolBar(tools: tools),
               ],
@@ -171,6 +183,7 @@ class _PlayBar extends StatelessWidget {
             icon: Badge(isLabelVisible: !c.trayVisible && c.tray.isNotEmpty, label: Text('${c.tray.length}'), child: const Icon(Icons.photo_library_outlined)),
             selectedIcon: const Icon(Icons.photo_library),
           ),
+          IconButton(tooltip: '전체 보기', onPressed: () => c.fitTimeline?.call(), icon: const Icon(Icons.fit_screen_outlined)),
           IconButton(tooltip: '처음으로', onPressed: () => c.seek(0), icon: const Icon(Icons.skip_previous)),
           IconButton(tooltip: '끝으로', onPressed: () => c.seek(c.total), icon: const Icon(Icons.skip_next)),
           const SizedBox(width: 6),

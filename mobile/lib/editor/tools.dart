@@ -48,14 +48,39 @@ class Tools {
     c.pause();
     final picked = await pickPhotos(context);
     if (picked.isEmpty) return;
-    final r = await _run('add_images', {
-      'paths': [for (final p in picked) p.path],
-      'at': _insertIndex(),
-    });
+    final paths = [for (final p in picked) p.path];
+    final empty = c.project.scenes.where(isEmptyScene).length;
+    if (empty > 0) {
+      // Empty slots (lyric lines, removed photos) take the photos in order first.
+      final filled = await _run('fill_empty', {'paths': paths});
+      if (filled is int && context.mounted) {
+        final left = c.project.scenes.where(isEmptyScene).length;
+        final extra = picked.length - filled;
+        toast(context, '빈 곳 $filled개에 넣었습니다${left > 0 ? ' · 남은 빈 곳 $left개' : ''}${extra > 0 ? ' · 남는 사진 $extra장은 끝에 붙였습니다' : ''}');
+      }
+      return;
+    }
+    final r = await _run('add_images', {'paths': paths, 'at': _insertIndex()});
     if (r is List) {
       c.select(Sel.none);
       c.seek(c.project.sceneStart(r[0] as int));
       if (context.mounted) toast(context, '사진 ${picked.length}장을 넣었습니다');
+    }
+  }
+
+  /// Photos for one empty slot: they share its time, nothing else moves.
+  Future<void> fillGap(int scene) async {
+    c.pause();
+    c.select(Sel.scene, scene: scene);
+    final picked = await pickPhotos(context, title: '빈 곳에 넣을 사진');
+    if (picked.isEmpty) return;
+    final r = await _run('fill_gap', {
+      'scene': scene,
+      'paths': [for (final p in picked) p.path],
+    });
+    if (r is List) {
+      c.select(Sel.scene, scene: r[0] as int);
+      c.seek(c.project.sceneStart(r[0] as int));
     }
   }
 
@@ -73,6 +98,7 @@ class Tools {
   /// Photos into a scene's cells: the tapped [cell] first, then the empty ones;
   /// extra photos become new scenes of the same layout right after it.
   Future<void> fillCells(int scene, int cell) async {
+    if (isEmptyScene(c.project.scenes[scene])) return fillGap(scene);
     c.pause();
     final picked = await pickPhotos(context, title: '칸에 넣을 사진');
     if (picked.isEmpty) return;
@@ -257,7 +283,20 @@ class Tools {
       );
   }
 
+  /// Takes the photo out and leaves an empty slot, so later timing stays; an
+  /// empty slot itself is removed (the rest moves up).
   Future<void> deleteScene() async {
+    final i = _scene;
+    if (i == null) return;
+    if (isEmptyScene(c.project.scenes[i])) return pullOut();
+    await _run('clear_scenes', {
+      'indices': [i],
+    });
+    if (context.mounted) toast(context, '사진을 빼고 그 자리는 빈 곳으로 남겼습니다. 뒤 시간은 그대로예요');
+  }
+
+  /// Removes the scene and moves everything after it up.
+  Future<void> pullOut() async {
     final i = _scene;
     if (i == null) return;
     await _run('remove_scenes', {
@@ -282,15 +321,21 @@ class Tools {
     c.seek(c.project.sceneStart(to));
   }
 
+  /// Length taken from (or given to) the next scene, so later scenes keep their time.
   Future<void> duration() async {
     final i = _scene;
     if (i == null) return;
-    final ms = c.project.scenes[i]['duration_ms'] as int;
+    final p = c.project;
+    final ms = p.scenes[i]['duration_ms'] as int;
+    final start = p.sceneStart(i);
+    final room = i + 1 < p.scenes.length ? ms + (p.scenes[i + 1]['duration_ms'] as int) - 100 : 30000;
     await c.checkpoint();
     if (!context.mounted) return;
-    await showSliderSheet(context, '길이', ms / 1000, 0.3, 15, (v) => '${v.toStringAsFixed(1)}초', (v) async {
-      await _run('set_duration', {'index': i, 'ms': (v * 1000).round(), 'history': false});
-    }, chips: [1, 1.5, 2, 3, 4, 5]);
+    await showSliderSheet(context, i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (
+      v,
+    ) async {
+      await _run('move_cut', {'cut': i + 1, 't': start + (v * 1000).round(), 'history': false});
+    }, chips: <double>[1, 1.5, 2, 3, 4, 5].where((x) => x * 1000 <= room).toList());
   }
 
   Future<void> sceneTemplate() async {
@@ -460,6 +505,16 @@ class Tools {
   });
 
   Future<void> rangeDelete() async {
+    final r = c.range;
+    if (r == null) return;
+    await _run('clear_scenes', {
+      'indices': [for (var i = r.$1; i <= r.$2; i++) i],
+    });
+    c.deselect();
+    if (context.mounted) toast(context, '사진을 빼고 빈 곳으로 남겼습니다. 뒤 시간은 그대로예요');
+  }
+
+  Future<void> rangePullOut() async {
     final r = c.range;
     if (r == null) return;
     await _run('remove_scenes', {
@@ -661,7 +716,9 @@ class Tools {
           ToolItem(Icons.copy_outlined, '복제', duplicate),
           ToolItem(Icons.arrow_back, '앞으로', () => move(-1)),
           ToolItem(Icons.arrow_forward, '뒤로', () => move(1)),
-          ToolItem(Icons.delete_outline, '삭제', deleteScene),
+          if (c.selectedScene != null && isEmptyScene(c.selectedScene!)) ToolItem(Icons.add_photo_alternate_outlined, '사진 넣기', () => fillGap(c.scene!)),
+          ToolItem(Icons.delete_outline, c.selectedScene != null && isEmptyScene(c.selectedScene!) ? '빈 곳 없애기' : '삭제', deleteScene),
+          if (c.selectedScene != null && !isEmptyScene(c.selectedScene!)) ToolItem(Icons.vertical_align_center, '당겨서 삭제', pullOut),
         ];
       case Sel.range:
         return [
@@ -673,6 +730,7 @@ class Tools {
           ToolItem(Icons.auto_awesome_outlined, '필터', rangeLook),
           ToolItem(Icons.layers_clear_outlined, '효과 없애기', rangeClean),
           ToolItem(Icons.delete_outline, '삭제', rangeDelete),
+          ToolItem(Icons.vertical_align_center, '당겨서 삭제', rangePullOut),
         ];
       case Sel.audio:
         return [
@@ -1346,6 +1404,16 @@ class _SubtitleSheetState extends State<SubtitleSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const _SheetTitle('자막 모양'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.open_with),
+              title: const Text('미리보기에서 끌어 위치 옮기기'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.pop(context);
+                widget.c.editCaption(true);
+              },
+            ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.font_download_outlined),

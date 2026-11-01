@@ -233,10 +233,10 @@ impl TextRenderer {
         pb.finish()
     }
 
-    /// Draws subtitle text centred near the bottom of the frame.
+    /// Draws subtitle text centred at `center_x`, its last baseline `bottom` up from the bottom.
     pub fn draw_subtitle(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, alpha: f32, fx: TextFx) {
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
-        self.draw_block(pixmap, text, style, w / 2.0, h * (1.0 - style.bottom), alpha, fx);
+        self.draw_block(pixmap, text, style, w * style.center_x.clamp(0.0, 1.0), h * (1.0 - style.bottom), alpha, fx);
     }
 
     /// Size of a wrapped text block as `(width, height)` in pixels of a `w`×`h` frame,

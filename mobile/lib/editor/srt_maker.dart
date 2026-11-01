@@ -125,8 +125,9 @@ class _SrtMakerPageState extends State<SrtMakerPage> with TickerProviderStateMix
       return;
     }
     await c.tryRun('set_lyrics', {'lyrics': lyrics}, (e) => toast(context, e));
+    final slots = await c.lyricSlots();
     if (!mounted) return;
-    toast(context, '가사 ${lyrics.length}줄의 시간을 맞췄습니다. 타임라인에서 양 끝을 끌어 다듬을 수 있어요');
+    toast(context, slots > 0 ? '가사 ${lyrics.length}줄마다 빈 자리를 만들었습니다. [사진]으로 고르면 차례로 들어가요' : '가사 ${lyrics.length}줄의 시간을 맞췄습니다. 타임라인에서 양 끝을 끌어 다듬을 수 있어요');
     Navigator.pop(context);
   }
 

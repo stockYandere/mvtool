@@ -60,6 +60,7 @@ class _LyricsPageState extends State<LyricsPage> {
   @override
   void initState() {
     super.initState();
+    _wasEditingCaption = c.captionEdit;
     c.addListener(_changed);
   }
 
@@ -70,14 +71,26 @@ class _LyricsPageState extends State<LyricsPage> {
     super.dispose();
   }
 
-  void _changed() => setState(() {});
+  bool _wasEditingCaption = false;
+
+  void _changed() {
+    // [위치 옮기기] chosen here: moving the subtitles happens on the editor's preview.
+    if (c.captionEdit && !_wasEditingCaption && mounted) {
+      _wasEditingCaption = true;
+      Navigator.pop(context);
+      return;
+    }
+    _wasEditingCaption = c.captionEdit;
+    setState(() {});
+  }
 
   Future<void> _importSrt() async {
     final f = await pickSubtitle(context);
     if (f == null) return;
     try {
       final n = await c.run('import_srt', {'path': f.path});
-      if (mounted) toast(context, '가사 $n줄을 불러왔습니다');
+      final slots = await c.lyricSlots();
+      if (mounted) toast(context, slots > 0 ? '가사 $n줄마다 빈 자리를 만들었습니다. [사진]으로 고르면 차례로 들어가요' : '가사 $n줄을 불러왔습니다');
     } on EngineError catch (e) {
       if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
     }

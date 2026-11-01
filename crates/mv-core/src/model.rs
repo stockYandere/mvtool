@@ -412,6 +412,8 @@ pub struct SubtitleStyle {
     pub outline_width: f32,
     /// Distance of the last line's baseline from the bottom, as a fraction of height.
     pub bottom: f32,
+    /// Horizontal centre of the lines, as a fraction of the width.
+    pub center_x: f32,
     /// Optional box behind the text.
     pub box_color: Option<Rgba>,
     pub bold: bool,
@@ -430,6 +432,7 @@ impl Default for SubtitleStyle {
             outline: Rgba::BLACK,
             outline_width: 0.14,
             bottom: 0.08,
+            center_x: 0.5,
             box_color: None,
             bold: true,
             font: None,

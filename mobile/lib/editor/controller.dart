@@ -257,6 +257,35 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Lyrics just arrived: a project without photos gets one empty slot per line,
+  /// which photos then drop into. Returns the number of slots.
+  Future<int> lyricSlots() async {
+    if (project.lyrics.isEmpty || project.scenes.any((s) => !isEmptyScene(s))) return 0;
+    final n = await tryRun('lyric_slots');
+    return n is int ? n : 0;
+  }
+
+  /// One line telling what can be done right now.
+  String get hint {
+    final empty = project.scenes.where(isEmptyScene).length;
+    switch (sel) {
+      case Sel.scene:
+        return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이를 끌면 옆 사진과 길이를 나눠요 · 미리보기에서 끌어 위치 조정';
+      case Sel.range:
+        return '선택한 구간에만 배치·순서·길이·효과를 적용해요';
+      case Sel.audio:
+        return '양 끝을 끌어 자르기 · 재생선에서 [분할] 후 [구간 삭제]';
+      case Sel.lyric:
+        return '양 끝을 끌어 가사 시간 조정 · 가운데를 눌러 수정';
+      case Sel.overlay:
+        return '미리보기에서 끌어 옮기고 두 손가락으로 크기·회전';
+      case Sel.none:
+        if (project.scenes.isEmpty && project.audio == null) return '사진이나 음악부터 넣으세요 · 가사(SRT)를 먼저 넣어도 돼요';
+        if (empty > 0) return '빈 곳 $empty개 · [사진]으로 고르면 차례로 들어가요 · 빈 곳을 눌러 따로 넣기';
+        return '장면을 꾹 눌러 끌면 여러 개 선택 · 두 손가락으로 타임라인 확대';
+    }
+  }
+
   // ---- photo tray ----
 
   /// Photos in no cell, in arrival order (kept by the engine, saved in the project).
@@ -287,6 +316,18 @@ class EditorController extends ChangeNotifier {
 
   /// The cut (insert position) on the timeline under a dragged tray photo.
   final timelineDrop = ValueNotifier<int?>(null);
+
+  /// Moving the subtitles by dragging them in the preview.
+  bool captionEdit = false;
+
+  void editCaption(bool on) {
+    captionEdit = on;
+    if (on) pause();
+    notifyListeners();
+  }
+
+  /// Set by the timeline: zoom so the whole video fits.
+  VoidCallback? fitTimeline;
 
   /// Set by the timeline: the cut under a screen position, or null when outside it.
   int? Function(Offset global)? timelineCutAt;
