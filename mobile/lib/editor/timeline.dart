@@ -217,7 +217,7 @@ class _TimelineState extends State<Timeline> {
         c.select(Sel.lyric, lyric: i);
         return;
       }
-    } else if (y >= _overlaysTop) {
+    } else if (!c.simple && y >= _overlaysTop) {
       final lane = ((y - _overlaysTop) / _laneH).floor();
       final lanes = _overlayLanes();
       for (var i = project.overlays.length - 1; i >= 0; i--) {
@@ -251,7 +251,7 @@ class _TimelineState extends State<Timeline> {
         _mode = _Mode.sceneStart;
         _editIndex = c.scene!;
       }
-    } else if (c.sel == Sel.overlay && y >= _overlaysTop) {
+    } else if (!c.simple && c.sel == Sel.overlay && y >= _overlaysTop) {
       final o = c.selectedOverlay;
       final lane = o == null ? -1 : _overlayLanes()[project.overlays.indexOf(o)];
       final top = _overlaysTop + lane * _laneH;
@@ -357,7 +357,8 @@ class _TimelineState extends State<Timeline> {
         _width = box.maxWidth;
         final lanes = _overlayLanes();
         final laneCount = lanes.isEmpty ? 1 : lanes.reduce(math.max) + 1;
-        final height = _overlaysTop + laneCount * _laneH + 8;
+        // Simple mode hides the text/sticker track.
+        final height = c.simple ? _overlaysTop + 2 : _overlaysTop + laneCount * _laneH + 8;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: (d) => _tap(d.localPosition),
@@ -635,7 +636,7 @@ class _TimelinePainter extends CustomPainter {
 
     // Texts and stickers.
     final overlayTop = s._overlaysTop;
-    for (var i = 0; i < p.overlays.length; i++) {
+    for (var i = 0; i < (c.simple ? 0 : p.overlays.length); i++) {
       final o = p.overlays[i];
       final top = overlayTop + lanes[i] * _laneH;
       final r = Rect.fromLTRB(s._x(o['start_ms'] as int) + 0.5, top + 1, s._x(o['end_ms'] as int) - 0.5, top + _laneH - 1);

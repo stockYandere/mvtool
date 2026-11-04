@@ -699,7 +699,50 @@ class Tools {
     );
   }
 
-  List<ToolItem> items() {
+  List<ToolItem> items() => c.simple ? _simpleItems() : _allItems();
+
+  /// The everyday tools of simple mode (like MV Pocket).
+  List<ToolItem> _simpleItems() {
+    final emptyScene = c.selectedScene != null && isEmptyScene(c.selectedScene!);
+    switch (c.sel) {
+      case Sel.scene:
+        return [
+          if (emptyScene) ToolItem(Icons.add_photo_alternate_outlined, '사진 넣기', () => fillGap(c.scene!)),
+          if (!emptyScene) ToolItem(Icons.image_outlined, '사진 교체', replacePhoto),
+          ToolItem(Icons.content_cut, '분할', split),
+          ToolItem(Icons.timer_outlined, '길이', duration),
+          ToolItem(Icons.delete_outline, emptyScene ? '빈 곳 없애기' : '삭제', deleteScene),
+          if (!emptyScene) ToolItem(Icons.vertical_align_center, '당겨서 삭제', pullOut),
+        ];
+      case Sel.range:
+        return [
+          ToolItem(Icons.timer_outlined, '길이', rangeDuration),
+          ToolItem(Icons.delete_outline, '삭제', rangeDelete),
+          ToolItem(Icons.vertical_align_center, '당겨서 삭제', rangePullOut),
+        ];
+      case Sel.audio:
+        return [
+          ToolItem(Icons.start, '시작 지점', musicStart),
+          ToolItem(Icons.library_music_outlined, '교체', addMusic),
+          ToolItem(Icons.music_off_outlined, '음악 빼기', removeMusic),
+        ];
+      case Sel.overlay:
+        return const [];
+      case Sel.lyric:
+        return _allItems();
+      case Sel.none:
+        return [
+          ToolItem(Icons.add_photo_alternate_outlined, '사진', addPhotos),
+          ToolItem(Icons.music_note_outlined, '음악', addMusic),
+          ToolItem(Icons.lyrics_outlined, '가사', openLyrics),
+          ToolItem(Icons.auto_fix_high, '자동 맞춤', autoSync, enabled: c.project.scenes.isNotEmpty),
+          ToolItem(Icons.subtitles_outlined, '자막 모양', subtitleStyle),
+          ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
+        ];
+    }
+  }
+
+  List<ToolItem> _allItems() {
     switch (c.sel) {
       case Sel.scene:
         return [
@@ -807,33 +850,40 @@ class ToolBar extends StatelessWidget {
                   onTap: c.deselect,
                   child: const SizedBox(width: 48, child: Icon(Icons.keyboard_arrow_down, size: 28)),
                 ),
-              Expanded(
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  children: [
-                    for (final it in items)
-                      InkWell(
-                        onTap: it.enabled ? it.onTap : null,
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: 66,
-                          child: Opacity(
-                            opacity: it.enabled ? 1 : 0.35,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(it.icon, size: 24),
-                                const SizedBox(height: 5),
-                                Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, overflow: TextOverflow.visible, softWrap: false),
-                              ],
+              if (items.isEmpty)
+                const Expanded(
+                  child: Center(
+                    child: Text('간단 모드에서는 고칠 도구가 없어요', style: TextStyle(fontSize: 13, color: Colors.white60)),
+                  ),
+                )
+              else
+                Expanded(
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    children: [
+                      for (final it in items)
+                        InkWell(
+                          onTap: it.enabled ? it.onTap : null,
+                          borderRadius: BorderRadius.circular(8),
+                          child: SizedBox(
+                            width: 66,
+                            child: Opacity(
+                              opacity: it.enabled ? 1 : 0.35,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(it.icon, size: 24),
+                                  const SizedBox(height: 5),
+                                  Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, overflow: TextOverflow.visible, softWrap: false),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
             ],
           ),
         ),

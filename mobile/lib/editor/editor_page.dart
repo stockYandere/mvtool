@@ -49,6 +49,11 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
     if (name != null && name.trim().isNotEmpty) c.rename(name.trim());
   }
 
+  void _toggleSimple() {
+    c.toggleSimple();
+    toast(context, c.simple ? '간단 모드: 자주 쓰는 도구만 보여요. 넣어 둔 효과는 영상에 그대로 나와요' : '모든 도구가 보여요');
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -60,9 +65,19 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
           titleSpacing: 0,
           title: GestureDetector(
             onTap: _rename,
-            child: Text(c.name, style: const TextStyle(fontSize: 16)),
+            child: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16)),
           ),
           actions: [
+            TextButton.icon(
+              onPressed: _toggleSimple,
+              icon: Icon(c.simple ? Icons.toggle_on : Icons.toggle_off_outlined, size: 26),
+              label: const Text('간단'),
+              style: TextButton.styleFrom(
+                foregroundColor: c.simple ? accent : Colors.white60,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
             IconButton(tooltip: '실행 취소', onPressed: c.canUndo ? c.undo : null, icon: const Icon(Icons.undo)),
             IconButton(tooltip: '다시 실행', onPressed: c.canRedo ? c.redo : null, icon: const Icon(Icons.redo)),
             Padding(

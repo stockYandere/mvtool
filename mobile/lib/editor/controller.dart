@@ -272,13 +272,13 @@ class EditorController extends ChangeNotifier {
       case Sel.scene:
         return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이를 끌면 옆 사진과 길이를 나눠요 · 미리보기에서 끌어 위치 조정';
       case Sel.range:
-        return '선택한 구간에만 배치·순서·길이·효과를 적용해요';
+        return simple ? '선택한 구간의 길이를 맞추거나 지워요' : '선택한 구간에만 배치·순서·길이·효과를 적용해요';
       case Sel.audio:
-        return '양 끝을 끌어 자르기 · 재생선에서 [분할] 후 [구간 삭제]';
+        return simple ? '양 끝을 끌어 자르기 · 가운데를 끌어 시작 위치 옮기기' : '양 끝을 끌어 자르기 · 재생선에서 [분할] 후 [구간 삭제]';
       case Sel.lyric:
         return '양 끝을 끌어 가사 시간 조정 · 가운데를 눌러 수정';
       case Sel.overlay:
-        return '미리보기에서 끌어 옮기고 두 손가락으로 크기·회전';
+        return simple ? '글자·스티커는 미리보기에서 옮기기·크기만 돼요 · [간단]을 끄면 모든 도구' : '미리보기에서 끌어 옮기고 두 손가락으로 크기·회전';
       case Sel.none:
         if (project.scenes.isEmpty && project.audio == null) return '사진이나 음악부터 넣으세요 · 가사(SRT)를 먼저 넣어도 돼요';
         if (empty > 0) return '빈 곳 $empty개 · [사진]으로 고르면 차례로 들어가요 · 빈 곳을 눌러 따로 넣기';
@@ -305,6 +305,20 @@ class EditorController extends ChangeNotifier {
   void toggleTray() {
     _meta['tray'] = !trayVisible;
     _writeMeta();
+    notifyListeners();
+  }
+
+  // ---- simple mode ----
+
+  /// Simple mode (like MV Pocket): the tool bar shows only the everyday tools and
+  /// the text/sticker track is hidden. Nothing in the project changes; effects
+  /// made in full mode still play and export. Remembered per project.
+  bool get simple => (_meta['simple'] as bool?) ?? false;
+
+  void toggleSimple() {
+    _meta['simple'] = !simple;
+    _writeMeta();
+    if (simple && sel == Sel.overlay) sel = Sel.none;
     notifyListeners();
   }
 
