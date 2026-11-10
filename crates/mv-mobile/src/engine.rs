@@ -84,21 +84,28 @@ impl Default for Engine {
 }
 
 impl Engine {
+    /// The session state. A panic inside one command must not lock out every
+    /// later one (saving included): edits work on a copy and store it at the
+    /// end, so the state behind a poisoned lock is still whole.
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn project(&self) -> Arc<Project> {
-        self.state.lock().unwrap().project.clone()
+        self.state().project.clone()
     }
 
     /// The decoded music of the current audio track, decoding it on first use.
     pub fn song(&self) -> Result<Option<Arc<Song>>, String> {
         let project = self.project();
         let Some((_, media)) = project.audio_track() else { return Ok(None) };
-        if let Some(s) = &self.state.lock().unwrap().song
+        if let Some(s) = &self.state().song
             && s.path == media.path
         {
             return Ok(Some(s.clone()));
         }
         let song = Arc::new(Song { path: media.path.clone(), data: audio::decode(Path::new(&media.path))? });
-        self.state.lock().unwrap().song = Some(song.clone());
+        self.state().song = Some(song.clone());
         Ok(Some(song))
     }
 
@@ -122,7 +129,7 @@ impl Engine {
     }
 
     fn edit(&self, cmd: &Value, f: impl FnOnce(&mut Project) -> Reply) -> Reply {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state();
         let before = (*st.project).clone();
         let mut project = before.clone();
         let result = f(&mut project)?;
@@ -142,13 +149,13 @@ impl Engine {
     }
 
     fn whole(&self) -> Value {
-        let st = self.state.lock().unwrap();
+        let st = self.state();
         json!({ "project": &*st.project, "can_undo": st.history.can_undo(), "can_redo": st.history.can_redo() })
     }
 
     fn replace(&self, mut project: Project) {
         project.init_photo_tray();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state();
         st.project = Arc::new(project);
         st.history.clear();
         st.song = None;
@@ -168,7 +175,11 @@ impl Engine {
             }
             "open" => {
                 let path: String = arg(cmd, "path")?;
-                let p = mv_core::io::load(Path::new(&path)).map_err(|e| e.to_string())?;
+                let mut p = mv_core::io::load(Path::new(&path)).map_err(|e| e.to_string())?;
+                // The app has always measured the beat inside the music file.
+                if let Some(beat) = &mut p.beat {
+                    beat.in_file = true;
+                }
                 self.replace(p);
                 let mut reply = self.whole();
                 let missing: Vec<String> = mv_core::io::missing_media(&self.project()).iter().map(|p| p.display().to_string()).collect();
@@ -182,7 +193,7 @@ impl Engine {
             }
             "get" => Ok(self.whole()),
             "undo" | "redo" => {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state();
                 let mut p = (*st.project).clone();
                 let done = if op == "undo" { st.history.undo(&mut p) } else { st.history.redo(&mut p) };
                 st.project = Arc::new(p);
@@ -192,7 +203,7 @@ impl Engine {
                 Ok(reply)
             }
             "checkpoint" => {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state();
                 let before = (*st.project).clone();
                 st.history.push(before);
                 Ok(json!({}))
@@ -471,10 +482,10 @@ impl Engine {
                     }
                     let id = p.add_media(&name, &path, MediaKind::Audio, Some(duration));
                     p.set_audio(id);
-                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
+                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms, in_file: true });
                     Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
                 })?;
-                self.state.lock().unwrap().song = Some(Arc::new(Song { path, data }));
+                self.state().song = Some(Arc::new(Song { path, data }));
                 Ok(reply)
             }
             "remove_audio" => self.edit(cmd, |p| {
@@ -488,7 +499,7 @@ impl Engine {
                 let Some(song) = self.song()? else { return Err("음악을 먼저 넣어 주세요".into()) };
                 let beat = mv_media::detect_bpm(&song.data);
                 self.edit(cmd, |p| {
-                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
+                    p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms, in_file: true });
                     Ok(json!(beat.map(|b| b.0)))
                 })
             }
@@ -543,8 +554,8 @@ impl Engine {
             "regroup" => {
                 let template: Template = arg(cmd, "template")?;
                 self.edit(cmd, |p| {
+                    // Keeps the video's length (stretching to the song is "음악 길이에 맞추기").
                     p.regroup(template);
-                    p.fit_to_audio();
                     Ok(Value::Null)
                 })
             }
@@ -587,7 +598,16 @@ impl Engine {
             "set_template" => {
                 let (index, template): (usize, Template) = (arg(cmd, "index")?, arg(cmd, "template")?);
                 self.edit(cmd, |p| {
+                    let (before, time) = (p.scenes.len(), p.scenes.get(index).map_or(0, |s| s.duration_ms));
                     p.set_template(index, template);
+                    // Photos that no longer fit became scenes after it: they share
+                    // the scene's time, so everything later keeps its timing.
+                    let n = (p.scenes.len() - before + 1) as u64;
+                    if n > 1 && time >= n * mv_core::MIN_SCENE_MS {
+                        for (k, s) in p.scenes[index..index + n as usize].iter_mut().enumerate() {
+                            s.duration_ms = time * (k as u64 + 1) / n - time * k as u64 / n;
+                        }
+                    }
                     Ok(Value::Null)
                 })
             }
@@ -874,5 +894,48 @@ mod tests {
         let frame = e.render(1000, 80, 60);
         let c = frame.pixel(40, 30).unwrap();
         assert_eq!((c.red(), c.green(), c.blue()), (255, 0, 0));
+    }
+
+    #[test]
+    fn layout_changes_keep_the_timing() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg", "/b.jpg", "/c.jpg", "/d.jpg"], "template": "Grid4" }));
+        run(&e, json!({ "op": "add_images", "paths": ["/e.jpg"] }));
+        // 4 photos in one 2.5 s scene → two 2-cell scenes sharing those 2.5 s.
+        run(&e, json!({ "op": "set_template", "index": 0, "template": "Columns2" }));
+        let p = e.project();
+        assert_eq!(p.scenes.iter().map(|s| s.duration_ms).collect::<Vec<_>>(), [1250, 1250, 2500]);
+        assert_eq!(p.scene_start_ms(2), 2500, "the scene after it starts when it did");
+        // Regrouping everything keeps the video's length.
+        run(&e, json!({ "op": "regroup", "template": "Single" }));
+        assert_eq!((e.project().scenes.len(), e.project().total_ms()), (5, 5000));
+    }
+
+    #[test]
+    fn a_panic_does_not_lock_the_engine() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 100, "height": 100 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"] }));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = e.state();
+            panic!("inside a command");
+        }));
+        assert!(crashed.is_err());
+        let r = run(&e, json!({ "op": "split", "t": 1000 }));
+        assert_eq!(r["project"]["scenes"].as_array().unwrap().len(), 2, "editing goes on");
+    }
+
+    #[test]
+    fn opened_projects_keep_the_beat_with_the_music() {
+        let dir = std::env::temp_dir().join(format!("mv-mobile-beat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.mvproj");
+        // Saved by an older version: the beat has no `in_file`.
+        std::fs::write(&file, r#"{"version":1,"beat":{"bpm":120.0,"offset_ms":100}}"#).unwrap();
+        let e = Engine::default();
+        run(&e, json!({ "op": "open", "path": file.to_string_lossy() }));
+        assert_eq!(e.project().beat.map(|b| b.in_file), Some(true));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -224,23 +224,6 @@ impl Project {
         SyncReport { synced: k, lyrics_left: lyrics.len() - k, scenes_left: n - k }
     }
 
-    /// Cuts on the beat: every scene lasts `beats_per_scene` beats, the first one
-    /// also covers the time before the first beat.
-    pub fn sync_to_beats(&mut self, beats_per_scene: u32) -> bool {
-        let Some(beat) = self.beat else { return false };
-        if beat.bpm.is_nan() || beat.bpm <= 0.0 || beats_per_scene == 0 || self.scenes.is_empty() {
-            return false;
-        }
-        let step = 60_000.0 * beats_per_scene as f64 / beat.bpm as f64;
-        let mut prev = 0u64;
-        for (i, s) in self.scenes.iter_mut().enumerate() {
-            let next = (beat.offset_ms as f64 + step * (i + 1) as f64).round() as u64;
-            s.duration_ms = next.saturating_sub(prev).max(MIN_SCENE_MS);
-            prev += s.duration_ms;
-        }
-        true
-    }
-
     pub fn remove_scenes(&mut self, indices: &[usize]) {
         let mut i = 0;
         self.scenes.retain(|_| {
@@ -503,7 +486,7 @@ mod tests {
         assert!(p.fit_to_audio());
         assert_eq!(p.total_ms(), 10_000);
 
-        p.beat = Some(Beat { bpm: 120.0, offset_ms: 250 });
+        p.beat = Some(Beat { bpm: 120.0, offset_ms: 250, in_file: false });
         assert!(p.sync_to_beats(4));
         let d: Vec<u64> = p.scenes.iter().map(|s| s.duration_ms).collect();
         assert_eq!(d, vec![2250, 2000, 2000]);

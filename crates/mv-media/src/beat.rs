@@ -65,7 +65,8 @@ pub fn detect_bpm(audio: &AudioData) -> Option<(f32, u64)> {
         }
     }
     let (_, period, phase) = best_fit;
-    let bpm = (60.0 / (period * hop_s) * 10.0).round() / 10.0;
+    // Not rounded: 0.05 BPM off is a tenth of a second by the end of a song.
+    let bpm = 60.0 / (period * hop_s);
     // onset[i] measures the change into hop i + 1.
     let offset_ms = ((phase + 1) as f32 * hop_s * 1000.0).round() as u64;
     Some((bpm, offset_ms))

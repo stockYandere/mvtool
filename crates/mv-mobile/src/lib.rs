@@ -124,7 +124,7 @@ pub extern "system" fn Java_io_github_stockyandere_mvtool_Native_exportEnd(_: JN
 /// `[width, height, fps, frames]` after rounding to even sizes.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_stockyandere_mvtool_Native_exportInfo(_: JNIEnv, _: JClass, handle: jlong, what: jint) -> jlong {
-    let e = job(handle).lock().unwrap();
+    let e = job(handle).lock().unwrap_or_else(|e| e.into_inner());
     match what {
         0 => e.width as jlong,
         1 => e.height as jlong,
@@ -160,7 +160,7 @@ pub extern "system" fn Java_io_github_stockyandere_mvtool_Native_exportFrame(
     v_row: jint,
     v_pixel: jint,
 ) -> jlong {
-    let mut e = job(handle).lock().unwrap();
+    let mut e = job(handle).lock().unwrap_or_else(|e| e.into_inner());
     let (index, frame) = match catch_unwind(AssertUnwindSafe(|| e.next_frame())) {
         Ok(Ok(Some(f))) => f,
         Ok(Ok(None)) => return -1,
@@ -192,7 +192,7 @@ pub extern "system" fn Java_io_github_stockyandere_mvtool_Native_exportAudio(
     first: jlong,
     buf: JByteBuffer,
 ) -> jint {
-    let e = job(handle).lock().unwrap();
+    let e = job(handle).lock().unwrap_or_else(|e| e.into_inner());
     let Some(mix) = e.mixdown() else { return 0 };
     let Some(out) = plane(&mut env, &buf, 0, 0) else {
         throw(&mut env, "audio buffer is not direct");

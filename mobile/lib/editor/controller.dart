@@ -65,7 +65,13 @@ class EditorController extends ChangeNotifier {
     final reply = file.existsSync() ? await engine.call('open', {'path': file.path}) : await engine.call('get');
     final c = EditorController(engine, dir, reply['project'] as Json);
     final meta = File('${dir.path}/meta.json');
-    if (meta.existsSync()) c._meta = jsonDecode(meta.readAsStringSync()) as Json;
+    if (meta.existsSync()) {
+      try {
+        c._meta = jsonDecode(meta.readAsStringSync()) as Json;
+      } catch (_) {
+        // A damaged meta.json (name, tray switch…) must not keep the project from opening.
+      }
+    }
     await c._afterAudioChange();
     return c;
   }
@@ -393,7 +399,11 @@ class EditorController extends ChangeNotifier {
     _writeMeta();
   }
 
-  void _writeMeta() => File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(_meta));
+  /// Written beside and renamed, so a crash never leaves half a file.
+  void _writeMeta() {
+    final tmp = File('${dir.path}/meta.json.tmp')..writeAsStringSync(jsonEncode(_meta));
+    tmp.renameSync('${dir.path}/meta.json');
+  }
 
   Future<void> rename(String name) async {
     _meta['name'] = name;

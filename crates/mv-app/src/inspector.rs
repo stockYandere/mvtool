@@ -476,7 +476,7 @@ fn music(app: &mut MvApp, ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("타임라인에서 음악 양끝을 끌면 앞뒤를 자를 수 있습니다").small().color(theme::MUTED));
 
     section(ui, "박자 (BPM)");
-    let mut beat = app.project.beat.unwrap_or(mv_core::Beat { bpm: 120.0, offset_ms: 0 });
+    let mut beat = app.project.beat.unwrap_or(mv_core::Beat { bpm: 120.0, offset_ms: 0, in_file: false });
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label("BPM");
@@ -497,7 +497,7 @@ fn music(app: &mut MvApp, ui: &mut egui::Ui) {
                     // Beat time on the timeline, moved to the first beat at or after 0.
                     let mut t = start as f64 + offset_ms as f64;
                     t -= (t / period).floor() * period;
-                    app.project.beat = Some(mv_core::Beat { bpm, offset_ms: t.round() as u64 });
+                    app.project.beat = Some(mv_core::Beat { bpm, offset_ms: t.round() as u64, in_file: false });
                     app.set_status(format!("BPM {bpm:.1}로 추정했습니다. 박자 표시(초록 눈금)를 확인하세요."));
                 }
                 None => app.set_status("박자를 찾지 못했습니다. BPM을 직접 입력하세요."),

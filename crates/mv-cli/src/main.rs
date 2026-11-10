@@ -247,7 +247,7 @@ fn quick(args: QuickArgs) -> Result<()> {
             let data = audio.as_ref().context("--timing beats에는 --music이 필요합니다.")?;
             let (bpm, offset_ms) = mv_media::detect_bpm(data).context("박자를 찾지 못했습니다.")?;
             println!("BPM {bpm:.1}, 첫 박자 {}", srt::format_time(offset_ms));
-            p.beat = Some(mv_core::Beat { bpm, offset_ms });
+            p.beat = Some(mv_core::Beat { bpm, offset_ms, in_file: false });
             p.sync_to_beats(args.beats);
         }
     }
@@ -256,7 +256,7 @@ fn quick(args: QuickArgs) -> Result<()> {
             && let Some((bpm, offset_ms)) = audio.as_ref().and_then(mv_media::detect_bpm)
         {
             println!("BPM {bpm:.1} (캐릭터 박자)");
-            p.beat = Some(mv_core::Beat { bpm, offset_ms });
+            p.beat = Some(mv_core::Beat { bpm, offset_ms, in_file: false });
         }
         let total = p.total_ms();
         let n = args.character.len();

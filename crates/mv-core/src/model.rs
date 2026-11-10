@@ -497,8 +497,12 @@ impl Default for Overlay {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Beat {
     pub bpm: f32,
-    /// Time of the first beat on the timeline.
+    /// Time of a beat: on the timeline, or inside the music file when `in_file`.
     pub offset_ms: u64,
+    /// The offset is a time in the music file, so the beats follow the music when
+    /// it is moved, trimmed or has parts cut out (see `Project::beat_times`).
+    #[serde(default)]
+    pub in_file: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -101,6 +101,17 @@ class _ExportSheetState extends State<_ExportSheet> {
     return ' · 약 ${(left / 1000).ceil()}초 남음';
   }
 
+  /// Things that are probably not meant, said before the export starts.
+  List<String> _warnings() {
+    final out = <String>[];
+    final musicEnd = c.project.audioRange()?.$2 ?? 0;
+    final short = musicEnd - c.project.totalMs;
+    if (short >= 1000) out.add('사진이 음악보다 ${formatSeconds(short)} 먼저 끝나요. 음악은 거기서 작아지며 끝납니다');
+    final empty = c.project.scenes.where(isEmptyScene).length;
+    if (empty > 0) out.add('빈 곳 $empty개는 배경색으로 나옵니다');
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final total = c.project.totalMs;
@@ -122,6 +133,11 @@ class _ExportSheetState extends State<_ExportSheet> {
                 '${formatTime(total)} · $w×$h · ${_fps}fps · 약 ${(_bitrate / 8 * total / 1000 / 1e6 + 0.5).round()}MB',
                 style: const TextStyle(color: Colors.white60),
               ),
+              for (final warning in _warnings())
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('⚠ $warning', style: const TextStyle(fontSize: 13, color: Colors.amberAccent)),
+                ),
               const SizedBox(height: 16),
               if (_result != null) ...[
                 const Row(

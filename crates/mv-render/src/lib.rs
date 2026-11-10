@@ -86,11 +86,12 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
 /// Hop and squash of a bouncing overlay at `t_ms`: `(lift, scale_x, scale_y)`, where
 /// lift is a fraction of the overlay height. One short squash on the beat, then a hop.
 pub fn bounce(project: &Project, t_ms: u64, strength: f32) -> (f32, f32, f32) {
-    let beat = project.beat.unwrap_or(mv_core::Beat { bpm: 120.0, offset_ms: 0 });
-    if t_ms < beat.offset_ms || beat.bpm <= 0.0 {
-        return (0.0, 1.0, 1.0);
-    }
-    let phase = ((t_ms - beat.offset_ms) as f64 * beat.bpm as f64 / 60_000.0).fract() as f32;
+    // Without a detected beat the overlay hops at 120 BPM.
+    let phase = match project.beat {
+        Some(_) => project.beat_phase(t_ms),
+        None => Some((t_ms as f64 / 500.0).fract()),
+    };
+    let Some(phase) = phase.map(|p| p as f32) else { return (0.0, 1.0, 1.0) };
     let pi = std::f32::consts::PI;
     let squash = if phase < 0.12 { (pi * phase / 0.12).sin() } else { 0.0 };
     let hop = if (0.12..0.82).contains(&phase) { (pi * (phase - 0.12) / 0.70).sin() } else { 0.0 };
@@ -527,7 +528,7 @@ mod tests {
         assert_eq!(px(&f, 100, 40), (0, 0, 255));
         assert_eq!(px(&f, 60, 90), (0, 0, 255));
 
-        p.beat = Some(mv_core::Beat { bpm: 60.0, offset_ms: 0 });
+        p.beat = Some(mv_core::Beat { bpm: 60.0, offset_ms: 0, in_file: false });
         assert_eq!(bounce(&p, 0, 0.1).0, 0.0);
         let mid = bounce(&p, 470, 0.1);
         assert!(mid.0 > 0.09 && mid.2 > 1.0, "{mid:?}");
