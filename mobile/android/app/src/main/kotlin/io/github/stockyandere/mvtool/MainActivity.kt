@@ -19,7 +19,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Everything the Flutter UI needs from Android: pickers, music playback and export. */
 class MainActivity : FlutterActivity() {
@@ -33,7 +32,6 @@ class MainActivity : FlutterActivity() {
     private var preview: MediaPlayer? = null
     private var pending: Pair<String, MethodChannel.Result>? = null
     private var player: MediaPlayer? = null
-    private val cancelExport = AtomicBoolean(false)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -169,7 +167,7 @@ class MainActivity : FlutterActivity() {
             }
             "export" -> export(call, result)
             "cancelExport" -> {
-                cancelExport.set(true)
+                ExportService.cancel()
                 result.success(null)
             }
             "openVideo" -> {
@@ -322,30 +320,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun export(call: MethodCall, result: MethodChannel.Result) {
-        cancelExport.set(false)
-        val exporter = Exporter(
-            this,
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
+        }
+        ExportService.start(
+            this, flutterEngine ?: error("편집기를 시작할 수 없습니다"),
             call.argument<Number>("engine")!!.toLong(),
             call.argument<Int>("width")!!,
             call.argument<Int>("height")!!,
             call.argument<Int>("fps") ?: 30,
             call.argument<Int>("bitrate") ?: 12_000_000,
-            progress = { p -> main.post { channel.invokeMethod("exportProgress", p.toDouble()) } },
-            cancelled = { cancelExport.get() },
+            progress = { p -> channel.invokeMethod("exportProgress", p.toDouble()) },
+            complete = { uri, error ->
+                if (error == null) result.success(uri?.toString())
+                else result.error("export", error.message ?: error.toString(), null)
+            },
         )
-        Thread {
-            try {
-                val uri = exporter.run()
-                main.post { result.success(uri.toString()) }
-            } catch (e: Exporter.Cancelled) {
-                main.post { result.success(null) }
-            } catch (e: Throwable) {
-                main.post { result.error("export", e.message ?: e.toString(), null) }
-            }
-        }.start()
     }
 
+    // Keep Dart and its native engine alive if the Activity is destroyed mid-export.
+    override fun shouldDestroyEngineWithHost(): Boolean = !ExportService.owns(flutterEngine)
+
     override fun onDestroy() {
+        ExportService.hostDestroyed(flutterEngine)
         preview?.release()
         player?.release()
         player = null
@@ -355,5 +352,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val PICK = 4201
         private const val PERMISSION = 4202
+        private const val NOTIFICATIONS = 4203
     }
 }
