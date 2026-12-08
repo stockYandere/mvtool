@@ -39,6 +39,18 @@ class MediaLibrary(private val context: Context) {
         return all + byId.values.map { mapOf("id" to it.id, "name" to it.name, "cover" to it.cover.toString(), "count" to it.count) }
     }
 
+    /** Resolve a preferred album without loading every photo or thumbnail. */
+    fun albumId(name: String): String? {
+        val cols = arrayOf(MediaStore.Images.Media.BUCKET_ID)
+        context.contentResolver.query(
+            images, cols, "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?",
+            arrayOf(name), "${MediaStore.Images.Media.DATE_ADDED} DESC",
+        )?.use { c ->
+            if (c.moveToFirst()) return c.getString(0)
+        }
+        return null
+    }
+
     /** Photo URIs of an album ("" = all), newest first. */
     fun photos(album: String): List<String> {
         val where = if (album.isEmpty()) null else "${MediaStore.Images.Media.BUCKET_ID} = ?"

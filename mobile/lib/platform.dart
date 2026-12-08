@@ -105,13 +105,13 @@ class Native {
   static List<Picked> _fromEnv(String key) =>
       (Platform.environment[key] ?? '').split(':').where((p) => p.isNotEmpty).map((p) => Picked(p, p.split('/').last)).toList();
 
-  static Future<List<Picked>> pickImages({bool multiple = true}) async {
+  static Future<List<Picked>> pickImages({bool multiple = true, String? albumName}) async {
     _init();
     if (!android) {
       final all = _fromEnv('MV_TEST_IMAGES');
       return multiple ? all : all.take(1).toList();
     }
-    final list = await _channel.invokeMethod<List>('pickImages', {'multiple': multiple});
+    final list = await _channel.invokeMethod<List>('pickImages', {'multiple': multiple, 'albumName': albumName});
     return (list ?? []).map(Picked.from).whereType<Picked>().toList();
   }
 

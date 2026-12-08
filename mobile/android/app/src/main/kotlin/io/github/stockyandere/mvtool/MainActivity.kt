@@ -1,6 +1,7 @@
 package io.github.stockyandere.mvtool
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,13 +50,23 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             "filesDir" -> result.success(filesDir.path)
             "pickImages" -> {
-                // Fallback to another app (Samsung Gallery, Photos, Files…).
-                val get = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "image/*"
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("multiple") ?: true)
+                val multiple = call.argument<Boolean>("multiple") ?: true
+                val albumName = call.argument<String>("albumName")
+                worker.execute {
+                    // Album lookup is optional: permission denial must not prevent picking.
+                    val bucket = try {
+                        albumName?.let { library.albumId(it) }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    main.post {
+                        try {
+                            pickGallery(multiple, bucket, result)
+                        } catch (e: Exception) {
+                            result.error("gallery", e.message ?: e.toString(), null)
+                        }
+                    }
                 }
-                pick(Intent.createChooser(get, "사진 고르기"), "images", result)
             }
             "mediaAccess" -> requestMedia(call.argument<String>("kind") ?: "images", result)
             "openSettings" -> {
@@ -196,11 +207,46 @@ class MainActivity : FlutterActivity() {
 
     private fun volume(call: MethodCall) = (call.argument<Number>("volume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
 
+    /** Samsung Gallery first, without an app chooser on Galaxy phones. */
+    private fun pickGallery(multiple: Boolean, bucket: String?, result: MethodChannel.Result) {
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI.buildUpon().apply {
+            // AOSP Gallery's album hint. OEM galleries may ignore it.
+            if (bucket != null) appendQueryParameter("bucketId", bucket)
+        }.build()
+        val samsung = Intent(Intent.ACTION_PICK).apply {
+            setDataAndType(collection, "image/*")
+            setPackage("com.sec.android.gallery3d")
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        }
+        val get = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        }
+        val candidates = listOf(samsung, Intent(get).setPackage("com.sec.android.gallery3d"))
+        for (intent in candidates) {
+            try {
+                pick(intent, "images", result)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Gallery is missing or does not implement this selection action.
+            } catch (_: SecurityException) {
+                // A non-exported OEM activity should not block the system fallback.
+            }
+        }
+        pick(Intent.createChooser(get, "사진 고르기"), "images", result)
+    }
+
     private fun pick(intent: Intent, kind: String, result: MethodChannel.Result) {
         pending?.second?.success(null)
         pending = kind to result
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, PICK)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, PICK)
+        } catch (e: Exception) {
+            pending = null
+            throw e
+        }
     }
 
     @Deprecated("Deprecated in Java")
