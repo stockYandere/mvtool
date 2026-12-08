@@ -98,6 +98,9 @@ jobs:
         run: |
           flutter build apk --release --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk ../MVTool-android.apk
+      - name: Export timeout regression tests
+        working-directory: mobile/android
+        run: ./gradlew testReleaseUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: MVTool-android

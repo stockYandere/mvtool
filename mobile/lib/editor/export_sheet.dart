@@ -72,7 +72,6 @@ class _ExportSheetState extends State<_ExportSheet> {
     _sub = Native.exportProgress.listen((p) {
       if (mounted) setState(() => _progress = p);
     });
-    Native.keepScreenOn(true);
     try {
       final uri = await Native.export(engine: c.engine.address, width: w, height: h, fps: _fps, bitrate: _bitrate);
       if (!mounted) return;
@@ -88,15 +87,22 @@ class _ExportSheetState extends State<_ExportSheet> {
         _progress = null;
       });
     } finally {
-      Native.keepScreenOn(false);
       _clock.stop();
       _sub?.cancel();
     }
   }
 
+  String _phase() {
+    final p = _progress ?? 0;
+    if (p < 0.01) return '음악 불러오는 중';
+    if (p < 0.10) return '음악 인코딩 중';
+    if (p < 0.98) return '영상 만드는 중';
+    return '갤러리에 저장 중';
+  }
+
   String _eta() {
     final p = _progress ?? 0;
-    if (p < 0.03) return '';
+    if (p < 0.13 || p >= 0.98) return '';
     final left = _clock.elapsedMilliseconds * (1 - p) / p;
     return ' · 약 ${(left / 1000).ceil()}초 남음';
   }
@@ -150,9 +156,9 @@ class _ExportSheetState extends State<_ExportSheet> {
               ] else if (working) ...[
                 LinearProgressIndicator(value: _progress),
                 const SizedBox(height: 10),
-                Text('${((_progress ?? 0) * 100).round()}%${_eta()}'),
+                Text('${((_progress ?? 0) * 100).floor()}% · ${_phase()}${_eta()}'),
                 const SizedBox(height: 4),
-                const Text('화면을 켜 둔 채 기다려 주세요', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                const Text('홈으로 나가거나 화면을 꺼도 계속됩니다 · 알림에서 확인', style: TextStyle(color: Colors.white54, fontSize: 12)),
                 const SizedBox(height: 12),
                 Center(
                   child: TextButton(onPressed: Native.cancelExport, child: const Text('취소')),
