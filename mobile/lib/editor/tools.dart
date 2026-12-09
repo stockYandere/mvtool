@@ -46,25 +46,106 @@ class Tools {
 
   Future<void> addPhotos() async {
     c.pause();
+    if (c.project.lyrics.isNotEmpty) {
+      final numbered = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('사진 넣기'),
+          children: [
+            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, true), child: const Text('SRT 번호 지정 · 가사 사진')),
+            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, false), child: const Text('일반 추가 · 재생 위치에 삽입')),
+            const Padding(padding: EdgeInsets.all(16), child: Text('전주·간주·후주는 타임라인의 빈 곳(＋)을 눌러 넣으세요. 가사 시간은 밀리지 않습니다.')),
+          ],
+        ),
+      );
+      if (numbered == null) return;
+      if (numbered) return addLyricPhotos();
+    }
+    if (!context.mounted) return;
     final picked = await pickPhotos(context);
     if (picked.isEmpty) return;
     final paths = [for (final p in picked) p.path];
-    final empty = c.project.scenes.where(isEmptyScene).length;
-    if (empty > 0) {
-      // Empty slots (lyric lines, removed photos) take the photos in order first.
-      final filled = await _run('fill_empty', {'paths': paths});
-      if (filled is int && context.mounted) {
-        final left = c.project.scenes.where(isEmptyScene).length;
-        final extra = picked.length - filled;
-        toast(context, '빈 곳 $filled개에 넣었습니다${left > 0 ? ' · 남은 빈 곳 $left개' : ''}${extra > 0 ? ' · 남는 사진 $extra장은 끝에 붙였습니다' : ''}');
-      }
-      return;
-    }
     final r = await _run('add_images', {'paths': paths, 'at': _insertIndex()});
     if (r is List) {
       c.select(Sel.none);
       c.seek(c.project.sceneStart(r[0] as int));
       if (context.mounted) toast(context, '사진 ${picked.length}장을 넣었습니다');
+    }
+  }
+
+  Future<void> addLyricPhotos() async {
+    final n = c.project.lyrics.length;
+    if (n == 0) return;
+    c.pause();
+    final first = TextEditingController(text: '1');
+    final last = TextEditingController(text: '$n');
+    final form = GlobalKey<FormState>();
+    final route = DialogRoute<(int, int)>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('SRT 번호로 사진 넣기'),
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('SRT 1~$n번 · 번호마다 사진 한 장\n가사 없는 시간은 별도 빈 곳으로 남깁니다.'),
+              TextFormField(
+                controller: first,
+                decoration: const InputDecoration(labelText: '시작 번호'),
+                keyboardType: TextInputType.number,
+                validator: (v) {
+                  final x = int.tryParse(v ?? '');
+                  return x == null || x < 1 || x > n ? '1~$n 사이 번호' : null;
+                },
+              ),
+              TextFormField(
+                controller: last,
+                decoration: const InputDecoration(labelText: '끝 번호'),
+                keyboardType: TextInputType.number,
+                validator: (v) {
+                  final x = int.tryParse(v ?? '');
+                  return x == null || x < (int.tryParse(first.text) ?? 1) || x > n ? '시작 번호 이상, $n 이하' : null;
+                },
+              ),
+              const SizedBox(height: 12),
+              const Text('선택한 사진 순서대로 넣습니다. 해당 가사의 기존 사진은 교체하고, 그 밖의 시간은 유지합니다.'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('취소')),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(ctx, (int.parse(first.text) - 1, int.parse(last.text) - 1));
+            },
+            child: const Text('사진 선택'),
+          ),
+        ],
+      ),
+    );
+    final range = await Navigator.of(context).push(route);
+    await route.completed;
+    first.dispose();
+    last.dispose();
+    if (range == null || !context.mounted) return;
+    if (!context.mounted) return;
+    final count = range.$2 - range.$1 + 1;
+    final picked = await pickPhotos(context, title: 'SRT ${range.$1 + 1}~${range.$2 + 1}번 · $count장');
+    if (picked.isEmpty) return;
+    if (picked.length != count) {
+      if (context.mounted) toast(context, '$count장이 필요합니다. ${picked.length}장을 선택해 배치하지 않았습니다');
+      return;
+    }
+    final r = await _run('place_lyric_photos', {
+      'first': range.$1,
+      'last': range.$2,
+      'paths': [for (final p in picked) p.path],
+    });
+    if (r is int) {
+      c.deselect();
+      c.seek(c.project.lyrics[range.$1]['start_ms'] as int);
+      if (context.mounted) toast(context, 'SRT ${range.$1 + 1}~${range.$2 + 1}번에 $r장을 넣었습니다. 빈 곳(＋)에 전주·간주 사진을 넣으세요');
     }
   }
 
@@ -179,13 +260,12 @@ class Tools {
             ),
             ListTile(
               leading: const Icon(Icons.lyrics_outlined),
-              title: const Text('가사에 맞추기'),
-              subtitle: Text(p.lyrics.isEmpty ? '먼저 [가사]에서 가사를 넣어 주세요' : '가사 한 줄마다 사진이 바뀝니다 (${p.lyrics.length}줄)'),
+              title: const Text('SRT 번호로 사진 넣기'),
+              subtitle: Text(p.lyrics.isEmpty ? '먼저 [가사]에서 가사를 넣어 주세요' : '시작·끝 번호를 정해 한 장씩 넣습니다 (${p.lyrics.length}줄)'),
               enabled: p.lyrics.isNotEmpty,
               onTap: () async {
                 Navigator.pop(context);
-                final r = await _run('sync_lyrics') as Json?;
-                if (r != null && this.context.mounted) toast(this.context, _syncReport(r));
+                await addLyricPhotos();
               },
             ),
             ListTile(
@@ -225,15 +305,6 @@ class Tools {
         ),
       ),
     );
-  }
-
-  String _syncReport(Json r) {
-    final synced = r['synced'];
-    final lyricsLeft = r['lyrics_left'] as int;
-    final scenesLeft = r['scenes_left'] as int;
-    if (lyricsLeft > 0) return '가사 $synced줄에 맞췄습니다. 사진이 $lyricsLeft장 더 필요합니다';
-    if (scenesLeft > 0) return '가사에 맞췄습니다. 남은 사진 $scenesLeft장은 그대로 둡니다';
-    return '가사 $synced줄에 맞췄습니다';
   }
 
   Future<void> regroupAll() async {
@@ -331,9 +402,7 @@ class Tools {
     final room = i + 1 < p.scenes.length ? ms + (p.scenes[i + 1]['duration_ms'] as int) - 100 : 30000;
     await c.checkpoint();
     if (!context.mounted) return;
-    await showSliderSheet(context, i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (
-      v,
-    ) async {
+    await showSliderSheet(context, i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (v) async {
       await _run('move_cut', {'cut': i + 1, 't': start + (v * 1000).round(), 'history': false});
     }, chips: <double>[1, 1.5, 2, 3, 4, 5].where((x) => x * 1000 <= room).toList());
   }
@@ -722,6 +791,9 @@ class Tools {
         ];
       case Sel.range:
         return [
+          ToolItem(Icons.select_all, '전체 선택', () => c.selectRange(0, c.project.scenes.length - 1)),
+          ToolItem(Icons.delete_outline, '삭제 ($_rangeCount)', rangeDelete),
+          ToolItem(Icons.close, '선택 해제', c.deselect),
           ToolItem(Icons.dashboard_outlined, '배치', rangeTemplate),
           ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
           ToolItem(Icons.timer_outlined, '길이', rangeDuration),
@@ -729,7 +801,6 @@ class Tools {
           ToolItem(Icons.compare_arrows, '전환', rangeTransition),
           ToolItem(Icons.auto_awesome_outlined, '필터', rangeLook),
           ToolItem(Icons.layers_clear_outlined, '효과 없애기', rangeClean),
-          ToolItem(Icons.delete_outline, '삭제', rangeDelete),
           ToolItem(Icons.vertical_align_center, '당겨서 삭제', rangePullOut),
         ];
       case Sel.audio:
@@ -871,9 +942,7 @@ Future<String?> pickChoice(BuildContext context, String title, Map<String, Strin
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: [
-                for (final e in options.entries) ChoiceChip(label: Text(e.value), selected: e.key == current, onSelected: (_) => Navigator.pop(context, e.key)),
-              ],
+              children: [for (final e in options.entries) ChoiceChip(label: Text(e.value), selected: e.key == current, onSelected: (_) => Navigator.pop(context, e.key))],
             ),
           ),
         ],
@@ -954,9 +1023,7 @@ Future<Json?> pickTransition(BuildContext context, Json current, String title) {
               child: Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: [
-                  for (final e in transitions.entries) ChoiceChip(label: Text(e.value), selected: e.key == kind, onSelected: (_) => set(() => kind = e.key)),
-                ],
+                children: [for (final e in transitions.entries) ChoiceChip(label: Text(e.value), selected: e.key == kind, onSelected: (_) => set(() => kind = e.key))],
               ),
             ),
             if (kind != 'None')
@@ -965,14 +1032,7 @@ Future<Json?> pickTransition(BuildContext context, Json current, String title) {
                   const SizedBox(width: 20),
                   const Text('길이'),
                   Expanded(
-                    child: Slider(
-                      value: ms,
-                      min: 100,
-                      max: 2000,
-                      divisions: 19,
-                      label: '${(ms / 1000).toStringAsFixed(1)}초',
-                      onChanged: (v) => set(() => ms = v),
-                    ),
+                    child: Slider(value: ms, min: 100, max: 2000, divisions: 19, label: '${(ms / 1000).toStringAsFixed(1)}초', onChanged: (v) => set(() => ms = v)),
                   ),
                   SizedBox(width: 44, child: Text('${(ms / 1000).toStringAsFixed(1)}초')),
                 ],
@@ -1255,10 +1315,7 @@ class _FadeSheetState extends State<_FadeSheet> {
     }
 
     return SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [const _SheetTitle('페이드'), row('점점 크게', 'fade_in_ms'), row('점점 작게', 'fade_out_ms'), const SizedBox(height: 12)],
-      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [const _SheetTitle('페이드'), row('점점 크게', 'fade_in_ms'), row('점점 작게', 'fade_out_ms'), const SizedBox(height: 12)]),
     );
   }
 }
@@ -1457,9 +1514,7 @@ class _SubtitleSheetState extends State<SubtitleSheet> {
             const SizedBox(height: 6),
             Wrap(
               spacing: 8,
-              children: [
-                for (final e in textAnims.entries) ChoiceChip(label: Text(e.value), selected: st['anim'] == e.key, onSelected: (_) => _set('anim', e.key)),
-              ],
+              children: [for (final e in textAnims.entries) ChoiceChip(label: Text(e.value), selected: st['anim'] == e.key, onSelected: (_) => _set('anim', e.key))],
             ),
           ],
         ),
