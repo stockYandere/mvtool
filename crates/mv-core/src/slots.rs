@@ -197,7 +197,8 @@ impl Project {
         if self.lyrics.is_empty() || self.scenes.iter().any(|s| !s.is_empty()) {
             return 0;
         }
-        let end = self.audio_range().map_or(0, |(_, e)| e).max(self.lyrics.iter().map(|l| l.end_ms).max().unwrap_or(0));
+        let end =
+            self.total_ms().max(self.audio_range().map_or(0, |(_, e)| e)).max(self.lyrics.iter().map(|l| l.end_ms).max().unwrap_or(0));
         let mut bounds = vec![0, end];
         for l in &self.lyrics {
             bounds.extend([l.start_ms, l.end_ms]);
@@ -303,6 +304,11 @@ mod tests {
         assert_eq!(durations(&p), [1000, 1000, 1000, 1000, 2000]);
         assert!(p.scenes[4].is_empty());
         assert_eq!(p.scene_start_ms(3), 3000);
+        p.clear_scenes(&[3]);
+        p.scenes.last_mut().unwrap().duration_ms = 5000;
+        let total = p.total_ms();
+        p.place_lyric_photos(0, 0, &ids).unwrap();
+        assert_eq!(p.total_ms(), total, "existing empty tail also survives");
     }
 
     #[test]
