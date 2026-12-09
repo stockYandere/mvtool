@@ -90,7 +90,7 @@ class _LyricsPageState extends State<LyricsPage> {
     try {
       final n = await c.run('import_srt', {'path': f.path});
       final slots = await c.lyricSlots();
-      if (mounted) toast(context, slots > 0 ? '가사 $n줄마다 빈 자리를 만들었습니다. [사진]으로 고르면 차례로 들어가요' : '가사 $n줄을 불러왔습니다');
+      if (mounted) toast(context, slots > 0 ? '가사 $n줄과 간주 빈 곳을 만들었습니다. [사진 → SRT 번호 지정]으로 넣으세요' : '가사 $n줄을 불러왔습니다');
     } on EngineError catch (e) {
       if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
     }

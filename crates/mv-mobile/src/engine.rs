@@ -372,6 +372,15 @@ impl Engine {
                     Ok(json!(p.fill_empty(&ids)))
                 })
             }
+            "place_lyric_photos" => {
+                let first: usize = arg(cmd, "first")?;
+                let last: usize = arg(cmd, "last")?;
+                let paths: Vec<String> = arg(cmd, "paths")?;
+                self.edit(cmd, |p| {
+                    let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
+                    Ok(json!(p.place_lyric_photos(first, last, &ids)?))
+                })
+            }
             "lyric_slots" => self.edit(cmd, |p| Ok(json!(p.lyric_slots()))),
             "tray_add" => {
                 // Photos for the tray only: no scenes are made.
@@ -471,6 +480,7 @@ impl Engine {
                     }
                     let id = p.add_media(&name, &path, MediaKind::Audio, Some(duration));
                     p.set_audio(id);
+                    p.extend_lyric_timeline();
                     p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
                     Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
                 })?;
@@ -832,6 +842,33 @@ mod tests {
         assert!(e.project().photo_tray.clone().unwrap().is_empty());
         run(&e, json!({ "op": "undo" }));
         assert_eq!(e.project().photo_tray.clone().unwrap(), vec![ids[3], ids[4]]);
+    }
+
+    #[test]
+    fn numbered_lyric_photos_are_atomic_and_undoable() {
+        let e = Engine::default();
+        run(&e, json!({"op": "new", "width": 100, "height": 100}));
+        run(
+            &e,
+            json!({"op": "set_lyrics", "lyrics": [
+                {"start_ms": 1000, "end_ms": 2000, "text": "a"},
+                {"start_ms": 3000, "end_ms": 4000, "text": "b"}
+            ]}),
+        );
+        let before = e.project();
+        let failed = e.call(&json!({"op": "place_lyric_photos", "first": 0, "last": 1, "paths": ["/a.jpg"]}));
+        assert!(failed.get("error").is_some());
+        assert_eq!(e.project(), before, "failed request must not add media");
+        run(&e, json!({"op": "place_lyric_photos", "first": 0, "last": 1, "paths": ["/a.jpg", "/b.jpg"]}));
+        let placed = e.project();
+        assert_eq!(placed.scenes.iter().map(|s| s.duration_ms).collect::<Vec<_>>(), [1000, 1000, 1000, 1000]);
+        run(&e, json!({"op": "undo"}));
+        assert_eq!(e.project(), before);
+        run(&e, json!({"op": "redo"}));
+        assert_eq!(e.project(), placed);
+        run(&e, json!({"op": "clear_scenes", "indices": [0, 1, 2, 3]}));
+        assert!(e.project().scenes.iter().all(|s| s.is_empty()));
+        assert_eq!(e.project().total_ms(), 4000);
     }
 
     #[test]

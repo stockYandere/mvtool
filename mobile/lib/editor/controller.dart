@@ -124,9 +124,12 @@ class EditorController extends ChangeNotifier {
     if (scene != null && scene! >= n) scene = n == 0 ? null : n - 1;
     if (sel == Sel.scene && scene == null) sel = Sel.none;
     if (sel == Sel.range) {
-      _rangeAnchor = _rangeAnchor.clamp(0, n - 1);
-      _rangeEnd = _rangeEnd.clamp(0, n - 1);
-      if (n == 0) sel = Sel.none;
+      if (n == 0) {
+        sel = Sel.none;
+      } else {
+        _rangeAnchor = _rangeAnchor.clamp(0, n - 1);
+        _rangeEnd = _rangeEnd.clamp(0, n - 1);
+      }
     }
     if (sel == Sel.audio && project.audio == null) sel = Sel.none;
     if (sel == Sel.overlay && project.overlayById(overlay) == null) sel = Sel.none;
@@ -272,7 +275,7 @@ class EditorController extends ChangeNotifier {
       case Sel.scene:
         return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이를 끌면 옆 사진과 길이를 나눠요 · 미리보기에서 끌어 위치 조정';
       case Sel.range:
-        return '선택한 구간에만 배치·순서·길이·효과를 적용해요';
+        return '전체 선택·삭제 또는 길게 누른 채 끌어 범위를 선택하세요';
       case Sel.audio:
         return '양 끝을 끌어 자르기 · 재생선에서 [분할] 후 [구간 삭제]';
       case Sel.lyric:
@@ -281,7 +284,7 @@ class EditorController extends ChangeNotifier {
         return '미리보기에서 끌어 옮기고 두 손가락으로 크기·회전';
       case Sel.none:
         if (project.scenes.isEmpty && project.audio == null) return '사진이나 음악부터 넣으세요 · 가사(SRT)를 먼저 넣어도 돼요';
-        if (empty > 0) return '빈 곳 $empty개 · [사진]으로 고르면 차례로 들어가요 · 빈 곳을 눌러 따로 넣기';
+        if (empty > 0) return '빈 곳 $empty개 · 눌러 전주·간주 사진 넣기 · [사진]에서 SRT 번호 지정';
         return '장면을 꾹 눌러 끌면 여러 개 선택 · 두 손가락으로 타임라인 확대';
     }
   }

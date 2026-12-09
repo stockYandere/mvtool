@@ -93,6 +93,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
+          flutter test
       - name: Build APK (the Gradle build compiles the Rust engine)
         working-directory: mobile
         run: |

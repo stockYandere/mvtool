@@ -374,9 +374,7 @@ class _TimelineState extends State<Timeline> {
               height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
               child: Stack(
                 children: [
-                  Positioned.fill(
-                    child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, c.timelineDrop, Thumbs.instance]))),
-                  ),
+                  Positioned.fill(child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, c.timelineDrop, Thumbs.instance])))),
                   // Add photos at the end of the track, like CapCut's "+".
                   ValueListenableBuilder<int>(
                     valueListenable: c.playhead,
@@ -475,6 +473,7 @@ class _TimelinePainter extends CustomPainter {
     for (var i = 0; i < p.scenes.length; i++) {
       final scene = p.scenes[i];
       final d = scene['duration_ms'] as int;
+      final lyricNumber = p.lyrics.indexWhere((l) => l['start_ms'] == start && l['end_ms'] == start + d) + 1;
       final r = Rect.fromLTWH(s._x(start) + 1, sceneTop, d * pxPerMs - 2, _sceneH);
       start += d;
       if (r.right < 0 || r.left > w) continue;
@@ -517,7 +516,9 @@ class _TimelinePainter extends CustomPainter {
         final inset = c.sel == Sel.scene && c.scene == i ? _handle + 4 : 4.0;
         _label(
           canvas,
-          empty ? '빈 곳 · ${formatSeconds(d)}' : '${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}',
+          empty
+              ? '${lyricNumber > 0 ? 'SRT $lyricNumber · 빈 곳' : '가사 없음 · 빈 곳'} · ${formatSeconds(d)}'
+              : '${lyricNumber > 0 ? 'SRT $lyricNumber · ' : ''}${formatSeconds(d)}${tmpl == 'Single' ? '' : ' · ${templates[tmpl]}'}',
           Offset(r.left + inset, r.bottom - 15),
           size: 10,
           maxWidth: math.max(4, r.width - inset * 2),
