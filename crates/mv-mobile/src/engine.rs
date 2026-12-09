@@ -480,6 +480,7 @@ impl Engine {
                     }
                     let id = p.add_media(&name, &path, MediaKind::Audio, Some(duration));
                     p.set_audio(id);
+                    p.extend_lyric_timeline();
                     p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
                     Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
                 })?;

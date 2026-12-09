@@ -164,6 +164,7 @@ impl Project {
         if self.lyrics.iter().any(|l| l.end_ms <= l.start_ms) || self.lyrics.windows(2).any(|w| w[0].end_ms > w[1].start_ms) {
             return Err("SRT 시간이 겹치거나 시작·끝 시간이 잘못되었습니다".into());
         }
+        self.lyric_slots();
         for (i, &id) in (first..=last).zip(photos) {
             let l = &self.lyrics[i];
             let (start, end) = (l.start_ms, l.end_ms);
@@ -173,6 +174,15 @@ impl Project {
             scene.transition = Transition::default();
             self.replace_timed_slot(start, end, scene);
         }
+        self.extend_lyric_timeline();
+        Ok(photos.len())
+    }
+
+    /// A song imported after the photos still gets an independent outro slot.
+    pub fn extend_lyric_timeline(&mut self) {
+        if self.lyrics.is_empty() {
+            return;
+        }
         let end = self.audio_range().map_or(0, |(_, end)| end).max(self.lyrics.iter().map(|l| l.end_ms).max().unwrap_or(0));
         let total = self.total_ms();
         if total < end {
@@ -180,7 +190,6 @@ impl Project {
             gap.duration_ms = end - total;
             self.scenes.push(gap);
         }
-        Ok(photos.len())
     }
 
     /// Exact SRT boundaries, with separate empty slots for instrumental time.
@@ -277,6 +286,23 @@ mod tests {
         assert_eq!(p.scene_start_ms(3), 2000);
         assert_eq!(p.scenes[3].cells[0].media, Some(ids[0]));
         assert_eq!(p.total_ms(), 5000);
+    }
+
+    #[test]
+    fn later_audio_adds_outro_and_partial_number_range_keeps_other_lyric_slots() {
+        let mut p = Project::new(100, 100);
+        p.lyrics = vec![Lyric { start_ms: 1000, end_ms: 2000, text: "a".into() }, Lyric { start_ms: 3000, end_ms: 4000, text: "b".into() }];
+        let ids = photos(&mut p, 1);
+        p.place_lyric_photos(1, 1, &ids).unwrap();
+        assert_eq!(durations(&p), [1000, 1000, 1000, 1000]);
+        assert!(p.scenes[1].is_empty());
+        assert_eq!(p.scenes[3].cells[0].media, Some(ids[0]));
+        let audio = p.add_media("song", "/song.wav", MediaKind::Audio, Some(6000));
+        p.set_audio(audio);
+        p.extend_lyric_timeline();
+        assert_eq!(durations(&p), [1000, 1000, 1000, 1000, 2000]);
+        assert!(p.scenes[4].is_empty());
+        assert_eq!(p.scene_start_ms(3), 3000);
     }
 
     #[test]

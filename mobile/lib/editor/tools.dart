@@ -84,6 +84,7 @@ class Tools {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('SRT 번호로 사진 넣기'),
+        scrollable: true,
         content: Form(
           key: form,
           child: Column(
@@ -129,7 +130,6 @@ class Tools {
     first.dispose();
     last.dispose();
     if (range == null || !context.mounted) return;
-    if (!context.mounted) return;
     final count = range.$2 - range.$1 + 1;
     final picked = await pickPhotos(context, title: 'SRT ${range.$1 + 1}~${range.$2 + 1}번 · $count장');
     if (picked.isEmpty) return;
