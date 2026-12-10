@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'editor/controller.dart';
 import 'editor/editor_page.dart';
@@ -30,6 +31,34 @@ class _Saved {
 
 class _HomePageState extends State<HomePage> {
   List<_Saved> _projects = [];
+  final Stopwatch _exitWindow = Stopwatch();
+  static const _exitDelay = Duration(seconds: 2);
+
+  void _handleBack(bool didPop, Object? result) {
+    if (didPop || !mounted) return;
+    if (_chosen.isNotEmpty) {
+      setState(() => _chosen = {});
+      _exitWindow.stop();
+      _exitWindow.reset();
+      return;
+    }
+    if (_exitWindow.isRunning && _exitWindow.elapsed < _exitDelay) {
+      _exitWindow.stop();
+      _exitWindow.reset();
+      ScaffoldMessenger.of(context).removeCurrentSnackBar();
+      SystemNavigator.pop();
+      return;
+    }
+    _exitWindow.reset();
+    _exitWindow.start();
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+        content: Text('뒤로가기를 한 번 더 누르면 종료됩니다.'),
+        duration: _exitDelay,
+      ));
+  }
+
 
   /// Projects chosen with a long press, to delete several at once.
   Set<String> _chosen = {};
@@ -213,103 +242,107 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: _chosen.isEmpty
-          ? AppBar(
-              title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
-            )
-          : AppBar(
-              leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _chosen = {})),
-              title: Text('${_chosen.length}개 선택'),
-              actions: [
-                TextButton(onPressed: () => setState(() => _chosen = {for (final p in _projects) p.dir.path}), child: const Text('전체')),
-                IconButton(tooltip: '삭제', icon: const Icon(Icons.delete_outline), onPressed: _deleteChosen),
-              ],
-            ),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-              child: Material(
-                color: accent,
-                borderRadius: BorderRadius.circular(14),
-                child: InkWell(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: _handleBack,
+      child: Scaffold(
+        appBar: _chosen.isEmpty
+            ? AppBar(
+                title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
+              )
+            : AppBar(
+                leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _chosen = {})),
+                title: Text('${_chosen.length}개 선택'),
+                actions: [
+                  TextButton(onPressed: () => setState(() => _chosen = {for (final p in _projects) p.dir.path}), child: const Text('전체')),
+                  IconButton(tooltip: '삭제', icon: const Icon(Icons.delete_outline), onPressed: _deleteChosen),
+                ],
+              ),
+        body: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                child: Material(
+                  color: accent,
                   borderRadius: BorderRadius.circular(14),
-                  onTap: _create,
-                  child: const SizedBox(
-                    height: 96,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.add_circle_outline, size: 30, color: Colors.white),
-                        SizedBox(width: 10),
-                        Text(
-                          '새 프로젝트',
-                          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white),
-                        ),
-                      ],
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: _create,
+                    child: const SizedBox(
+                      height: 96,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.add_circle_outline, size: 30, color: Colors.white),
+                          SizedBox(width: 10),
+                          Text(
+                            '새 프로젝트',
+                            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          if (_projects.isNotEmpty)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text('내 프로젝트', style: TextStyle(fontSize: 15, color: Colors.white70)),
-              ),
-            ),
-          if (_projects.isEmpty)
-            const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(
-                child: Text(
-                  '사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white54, height: 1.6),
+            if (_projects.isNotEmpty)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text('내 프로젝트', style: TextStyle(fontSize: 15, color: Colors.white70)),
                 ),
               ),
-            ),
-          SliverList.builder(
-            itemCount: _projects.length,
-            itemBuilder: (context, i) {
-              final p = _projects[i];
-              final thumb = p.meta['thumb'] as String?;
-              final ms = (p.meta['duration_ms'] as int?) ?? 0;
-              final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
-              return ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                leading: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: SizedBox(
-                    width: 56,
-                    height: 56,
-                    child: thumb != null && File(thumb).existsSync()
-                        ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
-                        : Container(
-                            color: panel,
-                            child: const Icon(Icons.movie_outlined, color: Colors.white38),
-                          ),
+            if (_projects.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Text(
+                    '사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white54, height: 1.6),
                   ),
                 ),
-                title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                  '${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
-                  style: const TextStyle(color: Colors.white54, fontSize: 12),
-                ),
-                selected: _chosen.contains(p.dir.path),
-                trailing: _chosen.isEmpty
-                    ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
-                    : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
-                onTap: () => _chosen.isEmpty ? _open(p.dir) : _toggle(p),
-                onLongPress: () => _toggle(p),
-              );
-            },
-          ),
-        ],
+              ),
+            SliverList.builder(
+              itemCount: _projects.length,
+              itemBuilder: (context, i) {
+                final p = _projects[i];
+                final thumb = p.meta['thumb'] as String?;
+                final ms = (p.meta['duration_ms'] as int?) ?? 0;
+                final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 56,
+                      height: 56,
+                      child: thumb != null && File(thumb).existsSync()
+                          ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
+                          : Container(
+                              color: panel,
+                              child: const Icon(Icons.movie_outlined, color: Colors.white38),
+                            ),
+                    ),
+                  ),
+                  title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    '${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
+                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                  selected: _chosen.contains(p.dir.path),
+                  trailing: _chosen.isEmpty
+                      ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
+                      : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
+                  onTap: () => _chosen.isEmpty ? _open(p.dir) : _toggle(p),
+                  onLongPress: () => _toggle(p),
+                );
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
